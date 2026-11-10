@@ -16,6 +16,8 @@ impl Part for Origin<'_> {
 }
 
 impl<'a> Origin<'a> {
+
+    // Generate Hashmap
     pub fn query_params(&'a self) -> Option<Params<'a>> {
         let query_str: &'a str = match self.query {
             Some(Cow::Borrowed(s)) => s,
@@ -33,6 +35,7 @@ pub struct OriginError;
 impl<'a> TryFrom<&'a str> for Origin<'a> {
     type Error = OriginError;
 
+    // Generation during the parsing
     fn try_from(raw: &'a str) -> Result<Self, Self::Error> {
         if !raw.starts_with(Path::DELIMITER) {
             return Err(OriginError);

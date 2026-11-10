@@ -2,7 +2,6 @@ use std::net::{TcpListener, TcpStream};
 
 use rusteze_http::{Request, RequestBuffer};
 use crate::router::Router;
-use rusteze_http::DynBuf;
 
 pub struct StreamListener;
 

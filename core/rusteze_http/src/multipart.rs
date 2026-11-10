@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read};
 
-use crate::request::{Params, PostData};
+use crate::request::{PostData};
 use crate::utils::reader::DynBuf;
 use crate::utils::fs::UploadedFile;
 

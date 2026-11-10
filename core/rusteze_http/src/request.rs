@@ -1,12 +1,8 @@
-mod from_param;
-
 use std::collections::HashMap;
-use std::convert::Infallible;
 use std::net::IpAddr;
-use std::ops::{Deref, DerefMut};
 use std::str::FromStr;
 
-use crate::{HttpVersion, UrlCodecExt};
+use crate::HttpVersion;
 use crate::uri::origin::Origin;
 use crate::utils::fs::UploadedFile;
 
@@ -47,63 +43,6 @@ define_methods! {
     Put, "PUT", true,
     Delete, "DELETE", true,
 }
-
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct Params(pub HashMap<String, String>);
-
-impl Params {
-    pub fn new() -> Self {
-        Params::default()
-    }
-}
-
-impl FromStr for Params {
-    type Err = Infallible;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        let mut params = HashMap::new();
-
-        for pair in s.split('&') {
-            if pair.is_empty() { continue; }
-
-            if let Some((key, val)) = pair.split_once('=') {
-
-                let decoded_key = key.url_decode().unwrap_or_else(|| key.to_string());
-                let decoded_val = val.url_decode().unwrap_or_else(|| val.to_string());
-
-                params.insert(decoded_key, decoded_val);
-            }
-        }
-
-        Ok(Params(params))
-    }
-}
-
-impl Deref for Params {
-    type Target = HashMap<String, String>;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl DerefMut for Params {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.0
-    }
-}
-
-pub trait FromParam: Sized {
-    type Error;
-    fn from_param(param: &str) -> Result<Self, Self::Error>;
-}
-
-// #[derive(Debug)]
-// pub struct RequestLine<'a> {
-//     pub method: Method,
-//     pub origin: Origin<'a>,
-//     pub http_version: HttpVersion,
-// }
 
 #[derive(Debug)]
 pub struct Client {
@@ -150,16 +89,6 @@ pub struct Request<'a>{
     pub client: Client,
     pub method: Method,
     pub origin: Origin<'a>,
-    pub headers: Headers,
-    pub body: Body,
-}
-
-#[derive(Debug)]
-pub struct Request2{
-    pub http_version: HttpVersion,
-    pub client: Client,
-    pub method: Method,
-    pub origin: String,
     pub headers: Headers,
     pub body: Body,
 }

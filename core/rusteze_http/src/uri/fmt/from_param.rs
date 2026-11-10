@@ -6,7 +6,7 @@ pub trait FromParam: Sized {
     fn from_param(param: &str) -> Result<Self, Self::Error>;
 }
 
-impl<T: FromStr> crate::FromParam for T {
+impl<T: FromStr> FromParam for T {
     type Error = String;
     
     fn from_param(param: &str) -> Result<Self, Self::Error> {

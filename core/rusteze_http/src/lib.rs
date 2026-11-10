@@ -1,5 +1,5 @@
 mod request;
-mod parser2;
+mod parser;
 mod response;
 mod multipart;
 mod utils;
@@ -8,8 +8,9 @@ mod uri;
 
 use std::str::FromStr;
 
-pub use request::{Request, Method, Client, FromParam, RequestBuffer};
+pub use request::{Request, Method, Client, RequestBuffer};
 pub use uri::fmt::part::{Segments, Path};
+pub use uri::fmt::from_param::FromParam;
 pub use response::{Response, respond_html};
 pub use percent_encoding::UrlCodecExt;
 pub use utils::reader::DynBuf;
