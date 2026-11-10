@@ -1,0 +1,7 @@
+[package]
+name = "rusteze_http"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+rusteze_codegen = { path = "../rusteze_codegen" }
