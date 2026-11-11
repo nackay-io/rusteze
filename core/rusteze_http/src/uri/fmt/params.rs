@@ -1,45 +1,45 @@
 use std::collections::HashMap;
-use std::convert::{Infallible, TryFrom};
-use crate::uri::fmt::part::{Query, Segments};
+use std::convert::{TryFrom};
+use std::borrow::Cow;
+use crate::uri::fmt::part::{Part, Query, Segments};
+use crate::{UriCodecExt, UriDecodeError};
 
 #[derive(Debug, PartialEq)]
-pub struct Params<'a>(pub HashMap<&'a str, &'a str>);
+pub struct QueryParams<'a>(pub HashMap<Cow<'a, str>, Cow<'a, str>>);
 
-#[derive(Debug, PartialEq)]
-pub struct ParamsError;
+impl<'a> Part for QueryParams<'_> { const DELIMITER: char = '='; }
 
-impl<'a> TryFrom<&'a str> for Params<'a> {
-    type Error = Infallible;
+impl<'a> TryFrom<Segments<'a, Query>> for QueryParams<'a> {
+    type Error = UriDecodeError;
 
-    fn try_from(raw_query: &'a str) -> Result<Self, Infallible> {
-        let mut map = HashMap::new();
+    fn try_from(query_segment: Segments<'a, Query>) -> Result<Self, Self::Error> {
+        let mut map: HashMap<Cow<'a, str>, Cow<'a, str>> = HashMap::new();
 
-        let query_segments = Segments::<Query>::new(raw_query);
-
-        for segment in query_segments.iter() {
-            if let Some((key, value)) = segment.split_once('=') {
-                map.insert(key, value);
-            } else if !segment.is_empty() {
-                map.insert(segment, "");
+        for segment in query_segment.iter() {
+            if let Some((key, value)) = segment.split_once(Self::DELIMITER) {
+                map.insert(
+                    key.trim().process_encoded()?,
+                    value.trim().process_encoded()?);
             }
         }
 
-        Ok(Params(map))
+        Ok(QueryParams(map))
     }
 }
 
-impl<'a> Params<'a> {
-    /// Récupère la valeur d'un paramètre
-    pub fn get(&self, key: &str) -> Option<&'a str> {
-        self.0.get(key).copied()
+impl<'a> QueryParams<'a> {
+    pub(crate) fn new() -> Self {
+        Self(HashMap::new())
     }
 
-    /// Vérifie si une clé existe
+    pub fn get(&self, key: &str) -> Option<Cow<'a, str>> {
+        self.0.get(key).cloned()
+    }
+
     pub fn contains(&self, key: &str) -> bool {
         self.0.contains_key(key)
     }
 
-    /// Nombre de paramètres
     pub fn len(&self) -> usize {
         self.0.len()
     }
@@ -49,11 +49,20 @@ impl<'a> Params<'a> {
     }
 }
 
-impl<'a, 'b> IntoIterator for &'b Params<'a> {
-    type Item = (&'b &'a str, &'b &'a str);
-    type IntoIter = std::collections::hash_map::Iter<'b, &'a str, &'a str>;
+impl<'a> IntoIterator for &'a QueryParams<'a> {
+    type Item = (&'a Cow<'a, str>, &'a Cow<'a, str>);
+    type IntoIter = std::collections::hash_map::Iter<'a, Cow<'a, str>, Cow<'a, str>>;
 
     fn into_iter(self) -> Self::IntoIter {
         self.0.iter()
+    }
+}
+
+impl<'a> IntoIterator for QueryParams<'a> {
+    type Item = (Cow<'a, str>, Cow<'a, str>);
+    type IntoIter = std::collections::hash_map::IntoIter<Cow<'a, str>, Cow<'a, str>>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.into_iter()
     }
 }

@@ -1,8 +1,9 @@
 use std::borrow::Cow;
 use std::convert::TryFrom;
 
-use crate::uri::fmt::part::{Part, Path, Segments};
-use crate::uri::fmt::params::Params;
+use crate::uri::fmt::part::{Part, Path, Query, Segments};
+use crate::uri::fmt::params::QueryParams;
+use crate::UriDecodeError;
 
 #[derive(Debug)]
 pub struct Origin<'a> {
@@ -18,14 +19,31 @@ impl Part for Origin<'_> {
 impl<'a> Origin<'a> {
 
     // Generate Hashmap
-    pub fn query_params(&'a self) -> Option<Params<'a>> {
-        let query_str: &'a str = match self.query {
+    // pub fn query_params(&'a self) -> Result<QueryParams<'a>, UriDecodeError> {
+    //     let query_str: &'a str = match self.query {
+    //         Some(Cow::Borrowed(s)) => s,
+    //         Some(Cow::Owned(ref s)) => s.as_str(),
+    //         None => return None,
+    //     };
+    //
+    //     Ok(QueryParams::try_from(query_str)?)
+    // }
+
+    pub fn query_params(&'a self) -> Result<QueryParams<'a>, UriDecodeError> {
+        match self.query_segments() {
+            Some(segments) => QueryParams::try_from(segments),
+            None => Ok(QueryParams::new()),
+        }
+    }
+
+    pub fn query_segments(&self) -> Option<Segments<Query>> {
+        let query_str = match &self.query {
             Some(Cow::Borrowed(s)) => s,
-            Some(Cow::Owned(ref s)) => s.as_str(),
+            Some(Cow::Owned(s)) => s.as_str(),
             None => return None,
         };
 
-        Params::try_from(query_str).ok()
+        Some(Segments::<Query>::new(query_str))
     }
 }
 

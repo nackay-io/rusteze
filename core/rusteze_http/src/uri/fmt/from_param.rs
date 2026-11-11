@@ -1,5 +1,5 @@
 use std::str::FromStr;
-use crate::UrlCodecExt;
+use crate::UriCodecExt;
 
 pub trait FromParam: Sized {
     type Error;
@@ -10,7 +10,7 @@ impl<T: FromStr> FromParam for T {
     type Error = String;
     
     fn from_param(param: &str) -> Result<Self, Self::Error> {
-        let decoded = param.url_decode().ok_or("Invalid URL encoding")?;
+        let decoded = param.decode_uri().map_err(|e| format!("Conversion from string failed : {}", e.to_string()))?;
         decoded.parse::<T>().map_err(|_| "Parsing failed".to_string())
     }
 }

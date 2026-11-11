@@ -3,16 +3,15 @@ mod parser;
 mod response;
 mod multipart;
 mod utils;
-mod percent_encoding;
 mod uri;
 
 use std::str::FromStr;
 
-pub use request::{Request, Method, Client, RequestBuffer};
-pub use uri::fmt::part::{Segments, Path};
+pub use request::{Client, Method, Request, RequestBuffer};
+pub use uri::fmt::part::{Path, Segments};
 pub use uri::fmt::from_param::FromParam;
-pub use response::{Response, respond_html};
-pub use percent_encoding::UrlCodecExt;
+pub use response::{respond_html, Response};
+pub use uri::fmt::percent_encoding::{UriCodecExt, UriDecodeError};
 pub use utils::reader::DynBuf;
 
 use crate::request::Headers;
