@@ -5,7 +5,7 @@ pub trait UriCodecExt {
     fn encode_uri(&self) -> String;
     fn decode_uri(&self) -> Result<String, UriDecodeError>;
     fn is_encoded(&self) -> bool;
-    fn process_encoded(&self) -> Result<Cow<str>, UriDecodeError>;
+    fn process_encoded(&self) -> Result<Cow<'_, str>, UriDecodeError>;
 }
 
 impl UriCodecExt for str {

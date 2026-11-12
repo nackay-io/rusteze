@@ -18,17 +18,6 @@ impl Part for Origin<'_> {
 
 impl<'a> Origin<'a> {
 
-    // Generate Hashmap
-    // pub fn query_params(&'a self) -> Result<QueryParams<'a>, UriDecodeError> {
-    //     let query_str: &'a str = match self.query {
-    //         Some(Cow::Borrowed(s)) => s,
-    //         Some(Cow::Owned(ref s)) => s.as_str(),
-    //         None => return None,
-    //     };
-    //
-    //     Ok(QueryParams::try_from(query_str)?)
-    // }
-
     pub fn query_params(&'a self) -> Result<QueryParams<'a>, UriDecodeError> {
         match self.query_segments() {
             Some(segments) => QueryParams::try_from(segments),
@@ -36,7 +25,7 @@ impl<'a> Origin<'a> {
         }
     }
 
-    pub fn query_segments(&self) -> Option<Segments<Query>> {
+    fn query_segments(&self) -> Option<Segments<Query>> {
         let query_str = match &self.query {
             Some(Cow::Borrowed(s)) => s,
             Some(Cow::Owned(s)) => s.as_str(),
