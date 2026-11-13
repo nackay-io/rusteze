@@ -1,9 +1,10 @@
 mod request;
-mod parser;
+mod parser2;
 mod response;
 mod multipart;
 mod utils;
 mod uri;
+mod parser;
 
 use std::str::FromStr;
 
