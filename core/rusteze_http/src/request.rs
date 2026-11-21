@@ -1,10 +1,14 @@
 use std::collections::HashMap;
+use std::io::Read;
 use std::net::IpAddr;
 use std::str::FromStr;
 
-use crate::HttpVersion;
+use crate::{ContentType, HttpBuffer, HttpVersion, Path, Segments};
+use crate::parser::body::Body;
 use crate::uri::origin::Origin;
 use crate::utils::fs::UploadedFile;
+use crate::parser::headers::Headers;
+use crate::parser::request_line::RequestLine;
 
 macro_rules! define_methods {
     ($($variant:ident, $name:expr, $body:expr),* $(,)?) => {
@@ -45,50 +49,57 @@ define_methods! {
 }
 
 #[derive(Debug)]
-pub struct Client {
-    pub addr: IpAddr,
-    pub port: u16,
-}
-
-#[derive(Debug)]
-pub struct Headers(pub HashMap<String, String>);
-
-// À rendre moins ambigu
-#[derive(Debug)]
-pub enum Body {
-    Form(PostData),
-    Json(String),
-    File(Option<UploadedFile>),
-    Empty,
-}
-
-#[derive(Debug)]
-pub struct PostData {
-    pub params: HashMap<String, String>,
-    pub files: Option<Vec<UploadedFile>>,
-}
-
-#[derive(Debug)]
-pub struct RequestBuffer{
-    pub data: Vec<u8>
-}
-
-impl RequestBuffer {
-    pub fn new() -> Self {
-        Self { data: Vec::with_capacity(1024) }
-    }
-
-    pub fn push(&mut self, data: Vec<u8>) {
-        self.data.extend(data);
-    }
-}
-
-#[derive(Debug)]
 pub struct Request<'a>{
-    pub http_version: HttpVersion,
-    pub client: Client,
-    pub method: Method,
-    pub origin: Origin<'a>,
-    pub headers: Headers,
-    pub body: Body,
+    pub request_line: RequestLine<'a>,
+    pub headers: Headers<'a>,
+    pub body: Body<'a>,
+}
+
+impl<'a> Request<'a> {
+    pub fn new(request_line: RequestLine<'a>, headers: Headers<'a>, body: Body<'a>) -> Self {
+        Self {
+            request_line,
+            headers,
+            body,
+        }
+    }
+
+    pub fn has_body(method: &Method, headers: &Headers) -> Option<usize> {
+        if !method.has_body() {
+            return None;
+        }
+        headers.get_content_length()
+    }
+
+    pub fn get_method(&self) -> &Method {
+        &self.request_line.method
+    }
+
+    pub fn get_path(&self) -> &Segments<'a, Path> {
+        &self.request_line.origin.path
+    }
+
+    pub fn should_keep_alive(&self) -> bool {
+        let connection_header = self.headers.get("connection");
+
+        match self.request_line.http_version {
+            HttpVersion::Http1_1 => {
+                match connection_header {
+                    Some(val) => !val
+                        .split(',')
+                        .any(|token| token.trim().eq_ignore_ascii_case("close")),
+                    None => true,
+                }
+            }
+            HttpVersion::Http1_0 => {
+                match connection_header {
+                    Some(val) => val
+                        .split(',')
+                        .any(|token| token.trim().eq_ignore_ascii_case("keep-alive")),
+                    None => false,
+                }
+            }
+            _ => false,
+        }
+    }
 }

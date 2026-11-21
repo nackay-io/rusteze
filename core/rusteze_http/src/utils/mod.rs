@@ -1,3 +1,3 @@
 pub mod fs;
 pub mod reader;
-mod buffer;
+pub mod buffer;

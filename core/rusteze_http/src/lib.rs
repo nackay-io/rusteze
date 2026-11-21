@@ -1,24 +1,26 @@
 mod request;
-mod parser2;
 mod response;
-mod multipart;
 mod utils;
 mod uri;
 mod parser;
 
 use std::str::FromStr;
 
-pub use request::{Client, Method, Request, RequestBuffer};
+pub use utils::buffer::{HttpBuffer, FrozenBuf};
+pub use request::{Method, Request};
+pub use parser::request_line::RequestLine;
+pub use parser::headers::Headers;
+pub use parser::body::Body;
 pub use uri::fmt::part::{Path, Segments};
 pub use uri::fmt::from_param::FromParam;
 pub use response::{respond_html, Response};
 pub use uri::fmt::percent_encoding::{UriCodecExt, UriDecodeError};
 pub use utils::reader::DynBuf;
 
-use crate::request::Headers;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HttpVersion {
+    Prior,
     Http1_0,
     Http1_1,
     Http2,
@@ -28,6 +30,7 @@ pub enum HttpVersion {
 impl HttpVersion {
     pub fn as_str(&self) -> &'static str {
         match self {
+            Self::Prior => "<<HTTP/1.0",
             Self::Http1_0 => "HTTP/1.0",
             Self::Http1_1 => "HTTP/1.1",
             Self::Http2 => "HTTP/2",
@@ -40,6 +43,7 @@ impl FromStr for HttpVersion {
     type Err = String;
     fn from_str(version_str: &str) -> Result<Self, Self::Err> {
         match version_str.trim() {
+            "HTTP/0.9" | "HTTP/0.8" => Ok(Self::Prior),
             "HTTP/1.1" => Ok(Self::Http1_1),
             "HTTP/1.0" => Ok(Self::Http1_0),
             "HTTP/2" => Ok(Self::Http2),
@@ -112,10 +116,8 @@ impl ContentType {
         }
     }
 
-    pub fn from_headers(headers: &Headers) -> Self {
-        let content_type = headers.get("content-type").unwrap();
-
-        match content_type {
+    pub fn from_str(raw: &str) -> Self {
+        match raw {
             v if v.contains("text/html") => Self::TextHtml,
             v if v.contains("text/css") => Self::TextCss,
             v if v.contains("application/json") => Self::ApplicationJson,
@@ -136,6 +138,12 @@ impl ContentType {
             return Self::MultipartFormData(boundary.to_string());
         }
         Self::MultipartFormData("".to_string())
+    }
+}
+
+impl Default for ContentType {
+    fn default() -> Self {
+        ContentType::ApplicationOctetStream
     }
 }
 

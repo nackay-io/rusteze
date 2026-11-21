@@ -43,9 +43,9 @@ impl Router {
     pub fn handle_request(&self, req: Request) -> Response {
         for route in &self.routes {
             let route_match = {
-                RouteMatch::match_route(route.pattern.as_str(), &req.origin.path)
+                RouteMatch::match_route(route.pattern.as_str(), req.get_path())
             };
-            if route.method == req.method && route_match.matches == true {
+            if route.method == *req.get_method() && route_match.matches == true {
                 return (route.handlers)(req, route_match.params);
             }
         }

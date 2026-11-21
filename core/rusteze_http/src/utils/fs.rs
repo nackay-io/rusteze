@@ -1,16 +1,16 @@
 use std::fs;
 use std::fs::File;
 use std::path::PathBuf;
-
+use crate::ContentType;
 
 #[derive(Debug)]
-pub struct UploadedFile {
-    pub filename: String,
+pub struct UploadedFile<'a> {
+    pub filename: &'a str,
     pub path: PathBuf,
-    pub content_type: String,
+    pub content_type: ContentType,
 }
 
-impl UploadedFile {
+impl<'a> UploadedFile<'a> {
     pub fn create() -> Result<(File, PathBuf), String> {
         let timestamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

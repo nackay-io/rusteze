@@ -4,6 +4,8 @@ use std::borrow::Cow;
 use crate::uri::fmt::part::{Part, Query, Segments};
 use crate::{UriCodecExt, UriDecodeError};
 
+
+// mettre en lazy
 #[derive(Debug, PartialEq)]
 pub struct QueryParams<'a>(pub HashMap<Cow<'a, str>, Cow<'a, str>>);
 
