@@ -6,32 +6,125 @@ use crate::utils::fs::UploadedFile;
 use std::io::BufReader;
 use crate::ContentType::MultipartFormData;
 
+pub trait BodyReader {
+    fn next_chunk(&mut self) -> Result<Option<&[u8]>, String>;
+    fn write_to(&mut self, output: &mut dyn Write) -> Result<usize, String> {
+        let mut total_written = 0;
+        while let Some(chunk) = self.next_chunk()? {
+            output
+                .write_all(chunk)
+                .map_err(|_| "Failed to write chunk to output".to_string())?;
+            total_written += chunk.len();
+        }
+        Ok(total_written)
+    }
+}
+
 #[derive(Debug)]
 pub enum Body<'a> {
     Multipart(Multipart<'a>),
-    Bytes(&'a [u8]),
-    Stream(&'a mut HttpBuffer),
+    Bytes(BodyBytes<'a>),
+    Stream(BodyStream<'a>),
     Empty,
 }
 
 impl<'a> Body<'a> {
     pub fn parse(buffer: &'a mut HttpBuffer, length: usize, content: ContentType) -> Result<Self, String> {
+        if length == 0 {
+            return Ok(Body::Empty)
+        }
+        let body_start = buffer.stream_cursor();
+        let body_end = body_start + length;
         match content {
             MultipartFormData(boundary) => {
-                Ok(Body::Multipart(Multipart::new(buffer, boundary)))
+                Ok(Body::Multipart(Multipart::new(buffer, boundary, body_end)))
             }
             _ => {
                 let end = match buffer.fill_exact(length) {
                     Ok(end) => end,
                     Err(e) if e == "Request too large" => {
-                        return Ok(Self::Stream(buffer));
+                        return Ok(Body::Stream(BodyStream::new(buffer, body_end)));
                     }
                     Err(e) => return Err(e),
                 };
-                let bytes = buffer.as_bytes(end)?;
-                Ok(Self::Bytes(bytes))
+                Ok(Body::Bytes(BodyBytes::new(buffer.as_bytes(end)?)))
             }
         }
+    }
+
+    pub fn as_reader(&mut self) -> Option<&mut dyn BodyReader> {
+        match self {
+            Body::Bytes(b) => Some(b),
+            Body::Stream(s) => Some(s),
+            _ => None,
+        }
+    }
+
+    pub fn drain(&mut self) -> Result<(), String> {
+        match self {
+            Self::Multipart(m) => m.drain(),
+            Self::Stream(s) => s.drain(),
+            _ => Ok(()),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct BodyBytes<'a> {
+    data: &'a [u8],
+    cursor: usize,
+}
+
+impl<'a> BodyBytes<'a> {
+    pub fn new(data: &'a [u8]) -> Self {
+        Self { data, cursor: 0 }
+    }
+}
+
+impl<'a> BodyReader for BodyBytes<'a> {
+    fn next_chunk(&mut self) -> Result<Option<&[u8]>, String> {
+        if self.cursor >= self.data.len() {
+            return Ok(None);
+        }
+        let chunk = &self.data[self.cursor..];
+        self.cursor = self.data.len();
+        Ok(Some(chunk))
+    }
+}
+
+
+// revoir le nommage
+#[derive(Debug)]
+pub struct BodyStream<'a> {
+    buffer: &'a mut HttpBuffer,
+    end: usize
+}
+
+impl<'a> BodyStream<'a> {
+    pub fn new(buffer: &'a mut HttpBuffer, end: usize) -> Self {
+        Self { buffer, end }
+    }
+
+    pub fn remaining(&self) -> usize {
+        self.end.saturating_sub(self.buffer.stream_cursor())
+    }
+
+    pub fn drain(&mut self) -> Result<(), String> {
+        self.buffer.skip_quickly(self.remaining())
+    }
+}
+
+impl<'a> BodyReader for BodyStream<'a> {
+    fn next_chunk(&mut self) -> Result<Option<&[u8]>, String> {
+        let rem = self.remaining();
+        if rem == 0 {
+            return Ok(None);
+        }
+        self.buffer.next_chunk(rem)?;
+        // As an additional safety measure, never return more than 'rem'
+        let chunk_len = std::cmp::min(self.buffer.available(), rem);
+        let end = self.buffer.bytes_processed() + chunk_len;
+        Ok(Some(self.buffer.as_bytes(end)?))
     }
 }
 
@@ -40,53 +133,55 @@ pub struct Multipart<'a> {
     buffer: &'a mut HttpBuffer,
     b_start: Vec<u8>,
     b_marker: Vec<u8>,
-    is_first: bool,
-    finished: bool,
+    state: MultipartReadState,
+    end: usize
+}
+
+#[derive(Debug)]
+enum MultipartReadState {
+    Start,
+    Core,
+    Finished,
 }
 
 impl<'a> Multipart<'a> {
-    pub fn new(buffer: &'a mut HttpBuffer, boundary: String) -> Self {
+    pub fn new(buffer: &'a mut HttpBuffer, boundary: String, body_end: usize) -> Self {
         Self {
             buffer,
             b_start: format!("--{}\r\n", boundary).into_bytes(),
             b_marker: format!("\r\n--{}", boundary).into_bytes(),
-            is_first: true,
-            finished: false,
+            state: MultipartReadState::Start,
+            end: body_end
         }
     }
 
     pub fn next_field<'f>(&'f mut self) -> Result<Option<MultipartField<'f, 'a>>, String> {
-        if self.finished {
-            return Ok(None);
-        }
-
-        // 1. Gestion du délimiteur entre les champs
-        if self.is_first {
-            // Tout premier champ : on nettoie le buffer et on cherche "--boundary\r\n"
-            self.buffer.consume();
-            let end = self.buffer.fill_until(&self.b_start)?;
-            self.buffer.go_forward(end - self.buffer.bytes_processed());
-            self.is_first = false;
-        } else {
-            // Champs suivants : le curseur est positionné juste devant "\r\n--boundary".
-            // On franchit ce marqueur, puis on lit les 2 octets suivants ("--" ou "\r\n").
-            let marker_end = self.buffer.fill_exact(self.b_marker.len())?;
-            self.buffer.go_forward(marker_end - self.buffer.bytes_processed());
-
-            let suffix_end = self.buffer.fill_exact(2)?;
-            let suffix = self.buffer.as_bytes(suffix_end)?;
-
-            if suffix == b"--" {
-                self.finished = true;
-                self.buffer.consume();
+        match self.state {
+            MultipartReadState::Finished => {
                 return Ok(None);
-            } else if suffix != b"\r\n" {
-                return Err("Malformed multipart boundary suffix".to_string());
+            }
+            MultipartReadState::Start => {
+                self.buffer.consume();
+                let end = self.buffer.fill_until(&self.b_start)?;
+                self.buffer.go_forward(end - self.buffer.bytes_processed());
+                self.state = MultipartReadState::Core;
+            }
+            MultipartReadState::Core => {
+                let marker_end = self.buffer.fill_exact(self.b_marker.len())?;
+                self.buffer.go_forward(marker_end - self.buffer.bytes_processed());
+
+                let suffix_end = self.buffer.fill_exact(2)?;
+                let suffix = self.buffer.as_bytes(suffix_end)?;
+
+                if suffix == b"--" {
+                    self.state = MultipartReadState::Finished;
+                    self.buffer.consume();
+                    return Ok(None);
+                } else if suffix != b"\r\n" {
+                    return Err("Malformed multipart boundary suffix".to_string());
+                }
             }
         }
-
-        // 2. On nettoie tout ce qui précède les en-têtes du champ actuel
-        // pour que les en-têtes commencent à l'index 0 du buffer.
         self.buffer.consume();
 
         // 3. Lecture des en-têtes du champ jusqu'à "\r\n\r\n"
@@ -110,8 +205,17 @@ impl<'a> Multipart<'a> {
             consumed: false,
         }))
     }
+
+    pub fn drain(&mut self) -> Result<(), String> {
+        self.buffer.skip_quickly(self.remaining())
+    }
+    pub fn remaining(&self) -> usize {
+        self.end.saturating_sub(self.buffer.stream_cursor())
+    }
 }
 
+
+// à mettre dans field
 fn extract_attribute_range(header: &str, key: &str) -> Option<Range<usize>> {
     let mut search_offset = 0;
 
@@ -149,7 +253,7 @@ fn extract_attribute_range(header: &str, key: &str) -> Option<Range<usize>> {
     None
 }
 
-pub enum FieldBodyReadStatus{
+pub enum FieldBodyReadState {
     Complete(Range<usize>),
     Partial(Range<usize>),
 }
@@ -174,40 +278,31 @@ impl<'f, 'a> MultipartField<'f, 'a> {
         }
     }
 
-    pub fn next_chunk(&mut self) -> Result<Option<&[u8]>, String> {
+    pub fn text(&mut self) -> Result<String, String> {
+        let mut bytes = Vec::new();
+        self.write_to(&mut bytes)?;
+        String::from_utf8(bytes).map_err(|_| "Field content is not valid UTF-8".to_string())
+    }
+}
+
+impl<'f, 'a> BodyReader for MultipartField<'f, 'a> {
+    fn next_chunk(&mut self) -> Result<Option<&[u8]>, String> {
         if self.consumed {
             return Ok(None);
         }
         match self.multi.buffer.next_chunk_until(&self.multi.b_marker, self.headers_end)?
         {
-            FieldBodyReadStatus::Complete(range) => {
+            FieldBodyReadState::Complete(range) => {
                 self.consumed = true;
                 if range.is_empty() {
                     return Ok(None);
                 }
                 Ok(Some(self.multi.buffer.as_bytes(range.end)?))
             }
-            FieldBodyReadStatus::Partial(range) => {
+            FieldBodyReadState::Partial(range) => {
                 Ok(Some(self.multi.buffer.as_bytes(range.end)?))
             }
         }
-    }
-
-    pub fn write_to<W: Write>(&mut self, output: &mut W) -> Result<usize, String> {
-        let mut total_written = 0;
-        while let Some(chunk) = self.next_chunk()? {
-            output
-                .write_all(chunk)
-                .map_err(|_| "Failed to write chunk to output".to_string())?;
-            total_written += chunk.len();
-        }
-        Ok(total_written)
-    }
-
-    pub fn text(&mut self) -> Result<String, String> {
-        let mut bytes = Vec::new();
-        self.write_to(&mut bytes)?;
-        String::from_utf8(bytes).map_err(|_| "Field content is not valid UTF-8".to_string())
     }
 }
 
@@ -226,6 +321,7 @@ mod tests {
 
     /// Lecteur de test qui simule un réseau lent en ne livrant que `chunk_size` octets par appel à `read()`.
     /// Permet de tester le découpage des boundaries à cheval sur plusieurs `feed()`.
+    #[derive(Debug)]
     struct SlowReader {
         data: Vec<u8>,
         pos: usize,
@@ -259,7 +355,7 @@ mod tests {
     #[test]
     fn test_multipart_zero_copy_complete() {
         let raw_payload = concat!(
-        "--MYBOUNDARY\r\n",
+        "blablabla\r\n--MYBOUNDARY\r\n",
         "Content-Disposition: form-data; name=\"username\"\r\n\r\n",
         "jean_dupont\r\n",
         // Test 2 : Champ ignoré volontairement (doit être vidé automatiquement par Drop)
@@ -275,13 +371,15 @@ mod tests {
         "Content-Disposition: form-data; filename=\"rapport.bin\"; name=\"fichier\"\r\n",
         "Content-Type: application/octet-stream\r\n\r\n",
         "CONTENU_FICHIER_LIGNE_1\r\nCONTENU_FICHIER_LIGNE_2\r\n",
-        "--MYBOUNDARY--\r\n"
+        "--MYBOUNDARY--\r\nblablablabla"
         );
 
         // On simule un réseau qui envoie seulement 3 octets par paquet TCP !
         let reader = SlowReader::new(raw_payload.as_bytes(), 3);
         let mut buffer = HttpBuffer::new(reader);
-        let mut multipart = Multipart::new(&mut buffer, "MYBOUNDARY".to_string());
+        let body_start = buffer.stream_cursor();
+        let body_end = body_start + raw_payload.len();
+        let mut multipart = Multipart::new(&mut buffer, "MYBOUNDARY".to_string(), body_end);
 
         // 1. Vérification du premier champ texte
         {
@@ -318,10 +416,16 @@ mod tests {
             assert_eq!(written, expected.len());
             assert_eq!(downloaded, expected);
         }
-
         // 5. Fin du flux multipart
         assert!(multipart.next_field().unwrap().is_none());
         // Un appel supplémentaire doit continuer à renvoyer Ok(None) proprement
         assert!(multipart.next_field().unwrap().is_none());
+        println!("{:?}", multipart);
+        assert_eq!(multipart.buffer.skip_quickly(15), Err("Stream ended unexpectedly before reading total bytes".to_string()));
+        assert_eq!(multipart.drain(), Ok(()));
+        // Vérifie qu'il ne reste plus rien dans le reader (épilogue inclus)
+        let mut leftover = Vec::new();
+        buffer.reader.read_to_end(&mut leftover).unwrap();
+        assert_eq!(leftover, b"", "Il reste des octets non lus : {:?}", String::from_utf8_lossy(&leftover));
     }
 }

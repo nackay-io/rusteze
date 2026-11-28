@@ -1,6 +1,6 @@
 use std::io::{BufReader, Read, Write};
 use std::fmt;
-use crate::parser::body::FieldBodyReadStatus;
+use crate::parser::body::FieldBodyReadState;
 
 const MAX_REQUEST_SIZE: usize = 8192;
 const BUFFER_SIZE: usize = 4096;
@@ -30,9 +30,10 @@ impl FrozenBuf {
 }
 
 pub struct HttpBuffer {
-    reader: Box<dyn Read>,
+    pub reader: Box<dyn Read>,
     pub data: Vec<u8>,
     bytes_processed: usize,
+    total_bytes_read: usize,
 }
 
 impl fmt::Debug for HttpBuffer {
@@ -41,10 +42,13 @@ impl fmt::Debug for HttpBuffer {
             .field("reader", &"<dyn Read>")
             .field("bytes_processed", &self.bytes_processed)
             .field("data_len", &self.data.len())
-            // Optionnel : affiche un aperçu lisible des octets restants non traités
             .field(
                 "unprocessed_preview",
                 &String::from_utf8_lossy(&self.data[self.bytes_processed..]),
+            )
+            .field(
+                "data_content",
+                &String::from_utf8_lossy(&self.data),
             )
             .finish()
     }
@@ -56,6 +60,7 @@ impl HttpBuffer {
             reader: Box::new(reader),
             data: Vec::with_capacity(MAX_REQUEST_SIZE),
             bytes_processed: 0,
+            total_bytes_read: 0,
         }
     }
 
@@ -67,6 +72,7 @@ impl HttpBuffer {
         match self.reader.read(&mut self.data[old_len..]) {
             Ok(read) => {
                 self.data.truncate(old_len + read);
+                self.total_bytes_read += read;
                 Ok(read)
             }
             Err(_) => {
@@ -136,7 +142,7 @@ impl HttpBuffer {
         }
     }
 
-    pub fn next_chunk_until(&mut self, delim: &[u8], headers_end: usize) -> Result<FieldBodyReadStatus, String> {
+    pub fn next_chunk_until(&mut self, delim: &[u8], headers_end: usize) -> Result<FieldBodyReadState, String> {
         if self.bytes_processed > headers_end {
             self.data.drain(headers_end..self.bytes_processed);
             self.bytes_processed = headers_end;
@@ -144,7 +150,7 @@ impl HttpBuffer {
         loop {
             match self.find_subsequence(delim, self.bytes_processed) {
                 Some(pos) => {
-                    return Ok(FieldBodyReadStatus::Complete(self.bytes_processed..pos))
+                    return Ok(FieldBodyReadState::Complete(self.bytes_processed..pos))
                 }
                 None => {
                     let upper_bound = self.data.len().saturating_sub(delim.len()-1);
@@ -161,11 +167,27 @@ impl HttpBuffer {
                         }
 
                     } else {
-                        return Ok(FieldBodyReadStatus::Partial(self.bytes_processed..upper_bound))
+                        return Ok(FieldBodyReadState::Partial(self.bytes_processed..upper_bound))
                     }
                 }
             }
         }
+    }
+
+    pub fn next_chunk(&mut self, remaining: usize) -> Result<(), String> {
+        self.consume();
+        if self.data.is_empty() {
+            match self.feed(remaining) {
+                Ok(0) => return Err("Stream ended unexpectedly before reading total bytes".to_string()),
+                Ok(_) => {},
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+        Ok(())
+    }
+
+    pub fn available(&self) -> usize {
+        self.data.len().saturating_sub(self.bytes_processed)
     }
 
     pub fn write_until<T: Write>(&mut self, delim: &[u8], output: &mut T) -> Result<(), String> {
@@ -198,6 +220,30 @@ impl HttpBuffer {
                 Err(e) => return Err(e),
             }
         }
+    }
+
+    pub fn skip_quickly(&mut self, to_skip: usize) -> Result<(), String> {
+        println!("{}", self.data.len());
+        if to_skip == 0 {
+            return Ok(());
+        }
+
+        let available = self.data.len() - self.bytes_processed;
+        if to_skip <= available {
+            self.bytes_processed += to_skip;
+            self.consume();
+            return Ok(());
+        }
+
+        let remaining_to_read = to_skip - available;
+        self.bytes_processed = self.data.len();
+        self.consume();
+
+        let end = self.fill_exact(remaining_to_read)?;
+        self.bytes_processed = end;
+        println!("{}", self.data.len());
+        self.consume();
+        Ok(())
     }
 
     fn revert_consume(&mut self, end: usize) {
@@ -244,5 +290,10 @@ impl HttpBuffer {
 
     pub fn go_forward(&mut self, steps: usize) {
         self.bytes_processed = std::cmp::min(self.bytes_processed + steps, self.data.len());
+    }
+
+    pub fn stream_cursor(&self) -> usize {
+        let unread_in_buffer = self.data.len() - self.bytes_processed;
+        self.total_bytes_read - unread_in_buffer
     }
 }

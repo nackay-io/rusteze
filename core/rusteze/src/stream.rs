@@ -110,6 +110,8 @@ impl Connection {
             let response = router.handle_request(request);
             self.send(response);
 
+            // let keep_alive = request.should_keep_alive() && request.body.drain().is_ok();
+
             if !keep_alive {
                 break;
             }
@@ -123,6 +125,7 @@ impl Connection {
         let end = self.sliding_buf.fill_until(b"\r\n\r\n")?;
         self.frozen_buf.reload(self.sliding_buf.as_bytes(end)?);
         let raw_headers = self.frozen_buf.as_str()?;
+        self.sliding_buf.consume();
 
         let (rl_str, headers_str) = raw_headers
             .split_once("\r\n")
