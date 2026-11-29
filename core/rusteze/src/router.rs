@@ -2,7 +2,7 @@ use rusteze_http::{Request, Response, Method, StatusCode};
 use linkme::distributed_slice;
 use crate::matcher::RouteMatch;
 
-type Handler = Box<dyn Fn(Request, Vec<(String, String)>) -> Response + Send + Sync>;
+type Handler = Box<dyn Fn(&mut Request, Vec<(String, String)>) -> Response + Send + Sync>;
 
 struct Route{
     method: Method,
@@ -31,7 +31,7 @@ impl Router {
 
     pub fn add_route<H>(&mut self, method: Method, path: &str, handler: H)
     where
-        H: Fn(Request, Vec<(String, String)>) -> Response + Send + Sync + 'static
+        H: Fn(&mut Request, Vec<(String, String)>) -> Response + Send + Sync + 'static
     {
         self.routes.push(Route {
             method,
@@ -40,7 +40,7 @@ impl Router {
         });
     }
 
-    pub fn handle_request(&self, req: Request) -> Response {
+    pub fn handle_request(&self, req: &mut Request) -> Response {
         for route in &self.routes {
             let route_match = {
                 RouteMatch::match_route(route.pattern.as_str(), req.get_path())
@@ -56,7 +56,7 @@ impl Router {
 pub struct RawRoute {
     pub method: &'static str,
     pub path: &'static str,
-    pub handler: fn(Request, Vec<(String, String)>) -> Response,
+    pub handler: fn(&mut Request, Vec<(String, String)>) -> Response,
 }
 
 #[distributed_slice]

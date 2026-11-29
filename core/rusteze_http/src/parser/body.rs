@@ -4,7 +4,9 @@ use std::ops::Range;
 use crate::{ContentType, HttpBuffer};
 use crate::utils::fs::UploadedFile;
 use std::io::BufReader;
+use std::net::TcpStream;
 use crate::ContentType::MultipartFormData;
+use crate::utils::buffer::HttpReader;
 
 pub trait BodyReader {
     fn next_chunk(&mut self) -> Result<Option<&[u8]>, String>;
@@ -29,7 +31,7 @@ pub enum Body<'a> {
 }
 
 impl<'a> Body<'a> {
-    pub fn parse(buffer: &'a mut HttpBuffer, length: usize, content: ContentType) -> Result<Self, String> {
+    pub fn parse<R: Read>(buffer: &'a mut HttpBuffer<R>, length: usize, content: ContentType) -> Result<Self, String> {
         if length == 0 {
             return Ok(Body::Empty)
         }
@@ -96,12 +98,12 @@ impl<'a> BodyReader for BodyBytes<'a> {
 // revoir le nommage
 #[derive(Debug)]
 pub struct BodyStream<'a> {
-    buffer: &'a mut HttpBuffer,
+    buffer: &'a mut dyn HttpReader,
     end: usize
 }
 
 impl<'a> BodyStream<'a> {
-    pub fn new(buffer: &'a mut HttpBuffer, end: usize) -> Self {
+    pub fn new<R: Read>(buffer: &'a mut HttpBuffer<R>, end: usize) -> Self {
         Self { buffer, end }
     }
 
@@ -130,7 +132,7 @@ impl<'a> BodyReader for BodyStream<'a> {
 
 #[derive(Debug)]
 pub struct Multipart<'a> {
-    buffer: &'a mut HttpBuffer,
+    buffer: &'a mut dyn HttpReader,
     b_start: Vec<u8>,
     b_marker: Vec<u8>,
     state: MultipartReadState,
@@ -145,7 +147,7 @@ enum MultipartReadState {
 }
 
 impl<'a> Multipart<'a> {
-    pub fn new(buffer: &'a mut HttpBuffer, boundary: String, body_end: usize) -> Self {
+    pub fn new<R: Read>(buffer: &'a mut HttpBuffer<R>, boundary: String, body_end: usize) -> Self {
         Self {
             buffer,
             b_start: format!("--{}\r\n", boundary).into_bytes(),
@@ -186,7 +188,8 @@ impl<'a> Multipart<'a> {
 
         // 3. Lecture des en-têtes du champ jusqu'à "\r\n\r\n"
         let headers_end = self.buffer.fill_until(b"\r\n\r\n")?;
-        let raw_headers = std::str::from_utf8(&self.buffer.data[..headers_end])
+
+        let raw_headers = std::str::from_utf8(self.buffer.slice(0..headers_end))
             .map_err(|_| "Multipart headers are not valid UTF-8".to_string())?;
 
         // 4. Extraction des plages d'index (start, end) en zéro-copie
@@ -268,12 +271,12 @@ pub struct MultipartField<'f, 'a> {
 
 impl<'f, 'a> MultipartField<'f, 'a> {
     pub fn name(&self) -> &str {
-        std::str::from_utf8(&self.multi.buffer.data[self.name_range.clone()]).unwrap()
+        std::str::from_utf8(self.multi.buffer.slice(self.name_range.clone())).unwrap()
     }
 
     pub fn filename(&self) -> Option<&str> {
         match self.filename_range.clone() {
-            Some(range) => Some(std::str::from_utf8(&self.multi.buffer.data[range]).unwrap()),
+            Some(range) => Some(std::str::from_utf8(self.multi.buffer.slice(range)).unwrap()),
             None => None
         }
     }

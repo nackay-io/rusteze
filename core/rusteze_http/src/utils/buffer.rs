@@ -1,6 +1,10 @@
 use std::io::{BufReader, Read, Write};
 use std::fmt;
+use std::fmt::Debug;
+use std::ops::Range;
+use std::slice::SliceIndex;
 use crate::parser::body::FieldBodyReadState;
+use std::io::ErrorKind;
 
 const MAX_REQUEST_SIZE: usize = 8192;
 const BUFFER_SIZE: usize = 4096;
@@ -29,14 +33,14 @@ impl FrozenBuf {
     }
 }
 
-pub struct HttpBuffer {
-    pub reader: Box<dyn Read>,
+pub struct HttpBuffer<R> {
+    pub reader: R,
     pub data: Vec<u8>,
     bytes_processed: usize,
     total_bytes_read: usize,
 }
 
-impl fmt::Debug for HttpBuffer {
+impl<R> Debug for HttpBuffer<R> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("HttpBuffer")
             .field("reader", &"<dyn Read>")
@@ -54,17 +58,17 @@ impl fmt::Debug for HttpBuffer {
     }
 }
 
-impl HttpBuffer {
-    pub fn new<R: Read + 'static>(reader: R) -> Self {
+impl<R: Read> HttpBuffer<R> {
+    pub fn new(reader: R) -> Self {
         Self {
-            reader: Box::new(reader),
+            reader,
             data: Vec::with_capacity(MAX_REQUEST_SIZE),
             bytes_processed: 0,
             total_bytes_read: 0,
         }
     }
 
-    fn feed(&mut self, to_read: usize) -> Result<usize, String> {
+    fn feed(&mut self, to_read: usize) -> Result<usize, std::io::Error> {
         let to_read = std::cmp::min(to_read, BUFFER_SIZE);
         let old_len = self.data.len();
         self.data.resize(old_len + to_read, 0);
@@ -75,9 +79,9 @@ impl HttpBuffer {
                 self.total_bytes_read += read;
                 Ok(read)
             }
-            Err(_) => {
+            Err(e) => {
                 self.data.truncate(old_len);
-                Err("Error while reading".to_string())
+                Err(e)
             }
         }
     }
@@ -88,8 +92,27 @@ impl HttpBuffer {
             .position(|window| window == needle)
             .map(|pos| pos + start)
     }
+}
 
-    pub fn fill_exact(&mut self, to_read: usize) -> Result<usize, String> {
+pub trait HttpReader: Debug {
+    fn fill_exact(&mut self, to_read: usize) -> Result<usize, String>;
+    fn fill_until(&mut self, delim: &[u8]) -> Result<usize, String>;
+    fn as_bytes(&mut self, end: usize) -> Result<&[u8], String>;
+    fn as_str(&mut self, end: usize) -> Result<&str, String>;
+    fn consume(&mut self);
+    fn bytes_processed(&self) -> usize;
+    fn go_forward(&mut self, steps: usize);
+    fn stream_cursor(&self) -> usize;
+    fn skip_quickly(&mut self, to_skip: usize) -> Result<(), String>;
+    fn next_chunk(&mut self, remaining: usize) -> Result<(), String>;
+    fn available(&self) -> usize;
+    fn next_chunk_until(&mut self, delim: &[u8], headers_end: usize) -> Result<FieldBodyReadState, String>;
+    fn slice(&self, range: Range<usize>) -> &[u8];
+    fn ensure_has_data(&mut self) -> Result<bool, String>;
+}
+
+impl<R: Read> HttpReader for HttpBuffer<R> {
+    fn fill_exact(&mut self, to_read: usize) -> Result<usize, String> {
         let target = self.bytes_processed + to_read;
         if target <= self.data.len() {
             return Ok(target);
@@ -108,14 +131,14 @@ impl HttpBuffer {
                 Ok(read) => {
                     total_read += read;
                 }
-                Err(e) => return Err(e),
+                Err(e) => return Err(e.to_string()),
             }
         }
 
         Ok(target)
     }
 
-    pub fn fill_until(&mut self, delim: &[u8]) -> Result<usize, String> {
+    fn fill_until(&mut self, delim: &[u8]) -> Result<usize, String> {
         if delim.is_empty() {
             return Err("Delimiter cannot be empty".to_string())
         }
@@ -135,14 +158,96 @@ impl HttpBuffer {
                 .max(self.bytes_processed);
 
             match self.feed(BUFFER_SIZE) {
-                Ok(0) => return Err("Stream ended before find out the needle".to_string()),
+                Ok(0) => {
+                    return Err("Stream ended before finding delimiter".to_string());
+                },
                 Ok(_) => {},
                 Err(e) => return Err(e.to_string()),
             };
         }
     }
 
-    pub fn next_chunk_until(&mut self, delim: &[u8], headers_end: usize) -> Result<FieldBodyReadState, String> {
+    fn as_bytes(&mut self, end: usize) -> Result<&[u8], String> {
+        if self.bytes_processed > end || end > self.data.len() {
+            return Err("Index de buffer invalide ou hors limites".to_string());
+        }
+
+        let bytes = &self.data[self.bytes_processed..end];
+        self.bytes_processed = end;
+        Ok(bytes)
+    }
+
+    fn as_str(&mut self, end: usize) -> Result<&str, String> {
+        if self.bytes_processed > end || end > self.data.len() {
+            return Err("Index de buffer invalide ou hors limites".to_string());
+        }
+
+        let raw = str::from_utf8(&self.data[self.bytes_processed..end])
+            .map_err(|_| "Error while reading string".to_string())?;
+        self.bytes_processed = end;
+        Ok(raw)
+    }
+
+    fn consume(&mut self) {
+        if self.bytes_processed >= self.data.len() {
+            self.data.clear();
+        } else {
+            self.data.drain(..self.bytes_processed);
+        }
+        self.bytes_processed = 0;
+    }
+
+    fn bytes_processed(&self) -> usize {
+        self.bytes_processed
+    }
+
+    fn go_forward(&mut self, steps: usize) {
+        self.bytes_processed = std::cmp::min(self.bytes_processed + steps, self.data.len());
+    }
+    fn stream_cursor(&self) -> usize {
+        let unread_in_buffer = self.data.len() - self.bytes_processed;
+        self.total_bytes_read - unread_in_buffer
+    }
+
+    fn skip_quickly(&mut self, to_skip: usize) -> Result<(), String> {
+        if to_skip == 0 {
+            return Ok(());
+        }
+
+        let available = self.data.len() - self.bytes_processed;
+        if to_skip <= available {
+            self.bytes_processed += to_skip;
+            self.consume();
+            return Ok(());
+        }
+
+        let remaining_to_read = to_skip - available;
+        self.bytes_processed = self.data.len();
+        self.consume();
+
+        let end = self.fill_exact(remaining_to_read)?;
+        self.bytes_processed = end;
+        self.consume();
+        Ok(())
+    }
+
+    fn next_chunk(&mut self, remaining: usize) -> Result<(), String> {
+        self.consume();
+        if self.data.is_empty() {
+            match self.feed(remaining) {
+                Ok(0) => return Err("Stream ended unexpectedly before reading total bytes".to_string()),
+                Ok(_) => {},
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+        Ok(())
+    }
+
+    fn available(&self) -> usize {
+        self.data.len().saturating_sub(self.bytes_processed)
+    }
+
+    fn next_chunk_until(&mut self, delim: &[u8], headers_end: usize) -> Result<FieldBodyReadState, String> {
         if self.bytes_processed > headers_end {
             self.data.drain(headers_end..self.bytes_processed);
             self.bytes_processed = headers_end;
@@ -174,126 +279,29 @@ impl HttpBuffer {
         }
     }
 
-    pub fn next_chunk(&mut self, remaining: usize) -> Result<(), String> {
-        self.consume();
-        if self.data.is_empty() {
-            match self.feed(remaining) {
-                Ok(0) => return Err("Stream ended unexpectedly before reading total bytes".to_string()),
-                Ok(_) => {},
-                Err(e) => return Err(e.to_string()),
-            }
-        }
-        Ok(())
+    fn slice(&self, range: Range<usize>) -> &[u8] {
+        &self.data[range]
     }
 
-    pub fn available(&self) -> usize {
-        self.data.len().saturating_sub(self.bytes_processed)
-    }
-
-    pub fn write_until<T: Write>(&mut self, delim: &[u8], output: &mut T) -> Result<(), String> {
-        if delim.is_empty() {
-            return Err("Delimiter cannot be empty".to_string());
+    fn ensure_has_data(&mut self) -> Result<bool, String> {
+        if self.bytes_processed < self.data.len() {
+            return Ok(true);
         }
-
-        let keep_tail = delim.len() - 1;
-
-        loop {
-            if let Some(pos) = self.find_subsequence(delim, self.bytes_processed) {
-                output
-                    .write_all(&self.data[self.bytes_processed..pos])
-                    .map_err(|_| "Error while writing to output".to_string())?;
-                self.revert_consume(pos);
-                return Ok(());
-            }
-
-            let end = self.data.len().saturating_sub(keep_tail);
-            if end > self.bytes_processed {
-                output
-                    .write_all(&self.data[self.bytes_processed..end])
-                    .map_err(|_| "Error while writing to output".to_string())?;
-                self.revert_consume(end);
-            }
-
-            match self.feed(BUFFER_SIZE) {
-                Ok(0) => return Err("Stream ended before finding delimiter".to_string()),
-                Ok(_) => {}
-                Err(e) => return Err(e),
+        match self.feed(BUFFER_SIZE) {
+            Ok(0) => Ok(false),
+            Ok(_) => Ok(true),
+            Err(e) => {
+                match e.kind() {
+                    ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted | ErrorKind::WouldBlock | ErrorKind::TimedOut => Ok(false),
+                    _ => Err(e.to_string())
+                }
             }
         }
     }
+}
 
-    pub fn skip_quickly(&mut self, to_skip: usize) -> Result<(), String> {
-        println!("{}", self.data.len());
-        if to_skip == 0 {
-            return Ok(());
-        }
-
-        let available = self.data.len() - self.bytes_processed;
-        if to_skip <= available {
-            self.bytes_processed += to_skip;
-            self.consume();
-            return Ok(());
-        }
-
-        let remaining_to_read = to_skip - available;
-        self.bytes_processed = self.data.len();
-        self.consume();
-
-        let end = self.fill_exact(remaining_to_read)?;
-        self.bytes_processed = end;
-        println!("{}", self.data.len());
-        self.consume();
-        Ok(())
-    }
-
-    fn revert_consume(&mut self, end: usize) {
-        // Consume what don't need
-        let clamped_end = std::cmp::min(end, self.data.len());
-        if clamped_end > self.bytes_processed {
-            self.data.drain(self.bytes_processed..clamped_end);
-        }
-    }
-
-    pub fn consume(&mut self) {
-        if self.bytes_processed >= self.data.len() {
-            self.data.clear();
-        } else {
-            self.data.drain(..self.bytes_processed);
-        }
-        self.bytes_processed = 0;
-    }
-
-    pub fn as_bytes(&mut self, end: usize) -> Result<&[u8], String> {
-        if self.bytes_processed > end || end > self.data.len() {
-            return Err("Index de buffer invalide ou hors limites".to_string());
-        }
-
-        let bytes = &self.data[self.bytes_processed..end];
-        self.bytes_processed = end;
-        Ok(bytes)
-    }
-
-    pub fn as_str(&mut self, end: usize) -> Result<&str, String> {
-        if self.bytes_processed > end || end > self.data.len() {
-            return Err("Index de buffer invalide ou hors limites".to_string());
-        }
-
-        let raw = str::from_utf8(&self.data[self.bytes_processed..end])
-            .map_err(|_| "Error while reading string".to_string())?;
-        self.bytes_processed = end;
-        Ok(raw)
-    }
-
-    pub fn bytes_processed(&self) -> usize {
-        self.bytes_processed
-    }
-
-    pub fn go_forward(&mut self, steps: usize) {
-        self.bytes_processed = std::cmp::min(self.bytes_processed + steps, self.data.len());
-    }
-
-    pub fn stream_cursor(&self) -> usize {
-        let unread_in_buffer = self.data.len() - self.bytes_processed;
-        self.total_bytes_read - unread_in_buffer
+impl<R: Write> HttpBuffer<R> {
+    pub fn get_mut(&mut self) -> &mut R {
+        &mut self.reader
     }
 }

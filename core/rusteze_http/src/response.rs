@@ -47,13 +47,17 @@ impl Response {
         })
     }
 
-    pub fn send<W: Write>(self, mut stream: W) -> std::io::Result<()> {
+    pub fn send<W: Write>(self, stream: &mut W, keep_alive: bool) -> std::io::Result<()> {
         // 1. Écriture de la ligne de statut et des en-têtes
         let status_line = format!("HTTP/1.1 {} {}\r\n", self.status as u16, self.status.as_str());
         stream.write_all(status_line.as_bytes())?;
 
         let content_type_header = format!("Content-Type: {}\r\n", self.content_type.as_str());
         stream.write_all(content_type_header.as_bytes())?;
+
+        if !keep_alive {
+            stream.write_all("Connection: close".as_bytes())?;
+        }
 
         for (key, value) in self.headers {
             stream.write_all(format!("{}: {}\r\n", key, value).as_bytes())?;

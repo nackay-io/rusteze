@@ -6,7 +6,7 @@ mod parser;
 
 use std::str::FromStr;
 
-pub use utils::buffer::{HttpBuffer, FrozenBuf};
+pub use utils::buffer::{HttpBuffer, FrozenBuf, HttpReader};
 pub use request::{Method, Request};
 pub use parser::request_line::RequestLine;
 pub use parser::headers::Headers;
