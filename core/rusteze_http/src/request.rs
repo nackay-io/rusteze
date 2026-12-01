@@ -1,12 +1,9 @@
-use std::collections::HashMap;
 use std::io::Read;
-use std::net::IpAddr;
 use std::str::FromStr;
 
-use crate::{ContentType, FrozenBuf, HttpBuffer, HttpVersion, Path, Segments, HttpReader};
+use crate::{FrozenBuf, HttpBuffer, HttpVersion, Path, Segments, HttpReader};
 use crate::parser::body::Body;
-use crate::uri::origin::Origin;
-use crate::utils::fs::UploadedFile;
+use crate::parser::HttpTokens;
 use crate::parser::headers::Headers;
 use crate::parser::request_line::RequestLine;
 
@@ -103,7 +100,7 @@ impl<'a> Request<'a> {
             _ => false,
         }
     }
-    /*
+
     pub fn parse<R: Read>(sliding_buf: &'a mut HttpBuffer<R>, frozen_buf: &'a mut FrozenBuf, ) -> Result<Self, String> {
         let (request_line, headers) = Self::parse_head(sliding_buf, frozen_buf)?;
         let body = Self::parse_body(sliding_buf, &request_line, &headers)?;
@@ -112,12 +109,12 @@ impl<'a> Request<'a> {
     }
 
     fn parse_head<R: Read>(sliding_buf: &mut HttpBuffer<R>, frozen_buf: &'a mut FrozenBuf) -> Result<(RequestLine<'a>, Headers<'a>), String> {
-        let end = sliding_buf.fill_until(b"\r\n\r\n")?;
+        let end = sliding_buf.fill_until(HttpTokens::DOUBLE_CRLF)?;
         frozen_buf.reload(sliding_buf.as_bytes(end)?);
         sliding_buf.consume();
         let raw_headers = frozen_buf.as_str()?;
         let (rl_str, headers_str) = raw_headers
-            .split_once("\r\n")
+            .split_once(HttpTokens::CRLF_STR)
             .ok_or_else(|| "Missing CRLF after request line".to_string())?;
 
         Ok((RequestLine::parse(rl_str)?, Headers::parse(headers_str)))
@@ -131,5 +128,4 @@ impl<'a> Request<'a> {
         let content_type = headers.get_content_type().unwrap_or_default();
         Body::parse(sliding_buf, len, content_type)
     }
-    */
 }

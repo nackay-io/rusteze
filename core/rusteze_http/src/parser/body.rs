@@ -1,12 +1,10 @@
-use std::fs::File;
 use std::io::{Read, Write};
 use std::ops::Range;
+
 use crate::{ContentType, HttpBuffer};
-use crate::utils::fs::UploadedFile;
-use std::io::BufReader;
-use std::net::TcpStream;
 use crate::ContentType::MultipartFormData;
 use crate::utils::buffer::HttpReader;
+use crate::parser::HttpTokens;
 
 pub trait BodyReader {
     fn next_chunk(&mut self) -> Result<Option<&[u8]>, String>;
@@ -39,6 +37,7 @@ impl<'a> Body<'a> {
         let body_end = body_start + length;
         match content {
             MultipartFormData(boundary) => {
+                // TODO controller le boundary
                 Ok(Body::Multipart(Multipart::new(buffer, boundary, body_end)))
             }
             _ => {
@@ -147,11 +146,11 @@ enum MultipartReadState {
 }
 
 impl<'a> Multipart<'a> {
-    pub fn new<R: Read>(buffer: &'a mut HttpBuffer<R>, boundary: String, body_end: usize) -> Self {
+    pub fn new<R: Read>(buffer: &'a mut HttpBuffer<R>, boundary: Vec<u8>, body_end: usize) -> Self {
         Self {
             buffer,
-            b_start: format!("--{}\r\n", boundary).into_bytes(),
-            b_marker: format!("\r\n--{}", boundary).into_bytes(),
+            b_start: [HttpTokens::BOUNDARY_PREFIX, boundary.as_slice(), HttpTokens::CRLF].concat(),
+            b_marker: [HttpTokens::CRLF, HttpTokens::BOUNDARY_PREFIX, boundary.as_slice()].concat(),
             state: MultipartReadState::Start,
             end: body_end
         }
@@ -187,7 +186,7 @@ impl<'a> Multipart<'a> {
         self.buffer.consume();
 
         // 3. Lecture des en-têtes du champ jusqu'à "\r\n\r\n"
-        let headers_end = self.buffer.fill_until(b"\r\n\r\n")?;
+        let headers_end = self.buffer.fill_until(HttpTokens::DOUBLE_CRLF)?;
 
         let raw_headers = std::str::from_utf8(self.buffer.slice(0..headers_end))
             .map_err(|_| "Multipart headers are not valid UTF-8".to_string())?;
@@ -382,7 +381,7 @@ mod tests {
         let mut buffer = HttpBuffer::new(reader);
         let body_start = buffer.stream_cursor();
         let body_end = body_start + raw_payload.len();
-        let mut multipart = Multipart::new(&mut buffer, "MYBOUNDARY".to_string(), body_end);
+        let mut multipart = Multipart::new(&mut buffer, "MYBOUNDARY".as_bytes().to_vec(), body_end);
 
         // 1. Vérification du premier champ texte
         {

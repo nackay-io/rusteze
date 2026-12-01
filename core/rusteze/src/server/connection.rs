@@ -1,15 +1,15 @@
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::time::Duration;
-use rusteze_http::{Body, FrozenBuf, Headers, HttpBuffer, Request, RequestLine, HttpReader};
+use rusteze_http::{FrozenBuf, HttpBuffer, Request, HttpReader};
 use crate::Router;
 use crate::server::client::Client;
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
 
-pub struct Connection<R: Read + Write> {
+pub struct Connection<S: Read + Write> {
     client: Client,
-    sliding_buf: HttpBuffer<R>,
+    sliding_buf: HttpBuffer<S>,
     frozen_buf: FrozenBuf,
 }
 
@@ -33,7 +33,7 @@ impl Connection<TcpStream> {
     }
 }
 
-impl<R: Read + Write> Connection<R> {
+impl<S: Read + Write> Connection<S> {
     pub fn handle_client(&mut self, router: &Router) -> Result<(), String> {
         loop {
             // 1. Lire et parser la requête suivante
@@ -41,7 +41,7 @@ impl<R: Read + Write> Connection<R> {
                 Ok(req) => req,
                 Err(e) if e == "Connection closed" => return Ok(()),
                 Err(e) => {
-                    // renvoyer une réponse si ce n'est pas une erreur réseau
+                    // TODO renvoyer une réponse si ce n'est pas une erreur réseau
                     return Err(e);
                 }
             };
@@ -65,27 +65,9 @@ impl<R: Read + Write> Connection<R> {
     pub fn handle_next_request(&mut self) -> Result<Request<'_>, String> {
         self.sliding_buf.consume();
         if !self.sliding_buf.ensure_has_data()? {
-            println!("fermé");
             return Err("Connection closed".to_string())
         }
 
-        let end = self.sliding_buf.fill_until(b"\r\n\r\n")?;
-        self.frozen_buf.reload(self.sliding_buf.as_bytes(end)?);
-        self.sliding_buf.consume();
-        let raw_headers = self.frozen_buf.as_str()?;
-
-        let (rl_str, headers_str) = raw_headers
-            .split_once("\r\n")
-            .ok_or_else(|| "Request malformed".to_string())?;
-
-        let request_line = RequestLine::parse(rl_str)?;
-        let headers = Headers::parse(headers_str);
-
-        let body = Request::has_body(&request_line.method, &headers)
-            .map(|len| Body::parse(&mut self.sliding_buf, len, headers.get_content_type().unwrap_or_default()))
-            .transpose()?
-            .unwrap_or(Body::Empty);
-
-        Ok(Request::new(request_line, headers, body))
+        Ok(Request::parse(&mut self.sliding_buf, &mut self.frozen_buf)?)
     }
 }

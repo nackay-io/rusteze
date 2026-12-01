@@ -66,7 +66,7 @@ pub enum ContentType {
     ImageGif,
     ImageSvg,
     ApplicationXWwwFormUrlEncoded,
-    MultipartFormData(String),
+    MultipartFormData(Vec<u8>),
 }
 
 macro_rules! match_content_types {
@@ -97,7 +97,7 @@ impl ContentType {
             ImageGif => "image/gif",
             ImageSvg => "image/svg+xml",
             ApplicationXWwwFormUrlEncoded => "application/x-www-form-urlencoded",
-            MultipartFormData(boundary) => format!("multipart/form-data; boundary={}", boundary),
+            MultipartFormData(boundary) => format!("multipart/form-data; boundary={}", String::from_utf8_lossy(boundary)),
         })
     }
 
@@ -134,10 +134,9 @@ impl ContentType {
 
     fn multipart(value: &str) -> Self {
         if let Some(pos) = value.find("boundary=") {
-            let boundary = &value[pos + 9..];
-            return Self::MultipartFormData(boundary.to_string());
+            return Self::MultipartFormData(value[pos + 9..].as_bytes().to_vec());
         }
-        Self::MultipartFormData("".to_string())
+        Self::MultipartFormData(Vec::new())
     }
 }
 

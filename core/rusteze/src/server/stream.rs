@@ -1,4 +1,4 @@
-use std::net::{IpAddr, TcpListener, TcpStream};
+use std::net::{TcpListener, TcpStream};
 
 use crate::router::Router;
 use crate::server::connection::Connection;
