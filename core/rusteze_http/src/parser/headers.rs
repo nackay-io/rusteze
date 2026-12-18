@@ -1,5 +1,5 @@
 use std::io::Read;
-use crate::{ContentType, HttpBuffer};
+use crate::{ContentType, HttpReader};
 use crate::parser::request_line::RequestLine;
 
 #[derive(Debug)]
@@ -40,9 +40,9 @@ impl<'a> Headers<'a> {
         }
     }
 
-    pub fn get_content_type(&self) -> Option<ContentType> {
+    pub fn get_content_type(&self) -> Option<Result<ContentType, String>> {
         match self.get("content-type") {
-            Some(content_type) => Some(ContentType::from_str(content_type)),
+            Some(content_type) => Some(content_type.parse::<ContentType>()),
             None => None,
         }
     }

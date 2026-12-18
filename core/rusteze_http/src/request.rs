@@ -1,7 +1,7 @@
 use std::io::Read;
 use std::str::FromStr;
 
-use crate::{FrozenBuf, HttpBuffer, HttpVersion, Path, Segments, HttpReader};
+use crate::{FrozenBuf, HttpReader, HttpVersion, Path, Segments, HttpRead};
 use crate::parser::body::Body;
 use crate::parser::HttpTokens;
 use crate::parser::headers::Headers;
@@ -101,17 +101,17 @@ impl<'a> Request<'a> {
         }
     }
 
-    pub fn parse<R: Read>(sliding_buf: &'a mut HttpBuffer<R>, frozen_buf: &'a mut FrozenBuf, ) -> Result<Self, String> {
-        let (request_line, headers) = Self::parse_head(sliding_buf, frozen_buf)?;
-        let body = Self::parse_body(sliding_buf, &request_line, &headers)?;
+    pub fn parse<R: Read>(reader: &'a mut HttpReader<R>, frozen_buf: &'a mut FrozenBuf, ) -> Result<Self, String> {
+        let (request_line, headers) = Self::parse_head(reader, frozen_buf)?;
+        let body = Self::parse_body(reader, &request_line, &headers)?;
 
         Ok(Self::new(request_line, headers, body))
     }
 
-    fn parse_head<R: Read>(sliding_buf: &mut HttpBuffer<R>, frozen_buf: &'a mut FrozenBuf) -> Result<(RequestLine<'a>, Headers<'a>), String> {
+    fn parse_head<R: Read>(sliding_buf: &mut HttpReader<R>, frozen_buf: &'a mut FrozenBuf) -> Result<(RequestLine<'a>, Headers<'a>), String> {
         let end = sliding_buf.fill_until(HttpTokens::DOUBLE_CRLF)?;
-        frozen_buf.reload(sliding_buf.as_bytes(end)?);
-        sliding_buf.consume();
+        frozen_buf.reload(sliding_buf.buf_mut().take_bytes(end)?);
+        sliding_buf.buf_mut().consume();
         let raw_headers = frozen_buf.as_str()?;
         let (rl_str, headers_str) = raw_headers
             .split_once(HttpTokens::CRLF_STR)
@@ -120,12 +120,16 @@ impl<'a> Request<'a> {
         Ok((RequestLine::parse(rl_str)?, Headers::parse(headers_str)))
     }
 
-    fn parse_body<R: Read>(sliding_buf: &'a mut HttpBuffer<R>, request_line: &RequestLine<'a>, headers: &Headers<'a>) -> Result<Body<'a>, String> {
+    fn parse_body<R: Read>(sliding_buf: &'a mut HttpReader<R>, request_line: &RequestLine<'a>, headers: &Headers<'a>) -> Result<Body<'a>, String> {
         let Some(len) = Self::has_body(&request_line.method, headers) else {
             return Ok(Body::Empty);
         };
 
-        let content_type = headers.get_content_type().unwrap_or_default();
+        let content_type = headers
+            .get_content_type()
+            .transpose()?
+            .unwrap_or_default();
+
         Body::parse(sliding_buf, len, content_type)
     }
 }

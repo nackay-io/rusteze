@@ -1,7 +1,7 @@
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::time::Duration;
-use rusteze_http::{FrozenBuf, HttpBuffer, Request, HttpReader};
+use rusteze_http::{FrozenBuf, HttpReader, Request, HttpRead};
 use crate::Router;
 use crate::server::client::Client;
 
@@ -9,7 +9,7 @@ const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub struct Connection<S: Read + Write> {
     client: Client,
-    sliding_buf: HttpBuffer<S>,
+    reader: HttpReader<S>,
     frozen_buf: FrozenBuf,
 }
 
@@ -27,7 +27,7 @@ impl Connection<TcpStream> {
 
         Ok(Self {
             client,
-            sliding_buf: HttpBuffer::new(stream),
+            reader: HttpReader::new(stream),
             frozen_buf: FrozenBuf::new(),
         })
     }
@@ -50,7 +50,7 @@ impl<S: Read + Write> Connection<S> {
 
             let keep_alive = request.should_keep_alive() && request.body.drain().is_ok();
 
-            if let Err(e) = response.send(self.sliding_buf.get_mut(), keep_alive) {
+            if let Err(e) = response.send(self.reader.get_mut(), keep_alive) {
                 eprintln!("Failed to send response: {}", e);
                 break;
             }
@@ -63,11 +63,11 @@ impl<S: Read + Write> Connection<S> {
     }
 
     pub fn handle_next_request(&mut self) -> Result<Request<'_>, String> {
-        self.sliding_buf.consume();
-        if !self.sliding_buf.ensure_has_data()? {
+        self.reader.buf_mut().consume();
+        if !self.reader.ensure_has_data()? {
             return Err("Connection closed".to_string())
         }
 
-        Ok(Request::parse(&mut self.sliding_buf, &mut self.frozen_buf)?)
+        Ok(Request::parse(&mut self.reader, &mut self.frozen_buf)?)
     }
 }

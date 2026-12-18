@@ -1,5 +1,5 @@
 use std::io::Read;
-use crate::{HttpBuffer, HttpVersion, Method};
+use crate::{HttpReader, HttpVersion, Method};
 use crate::uri::origin::Origin;
 
 #[derive(Debug)]

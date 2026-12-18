@@ -1,10 +1,13 @@
 use std::io::{Read, Write};
 use std::ops::Range;
 
-use crate::{ContentType, HttpBuffer};
+use crate::{ContentType, HttpReader};
 use crate::ContentType::MultipartFormData;
-use crate::utils::buffer::HttpReader;
+use crate::utils::buffer::HttpRead;
 use crate::parser::HttpTokens;
+
+const MAX_BOUNDARY_LEN: usize = 70;
+const MAX_MARKER_LEN: usize = HttpTokens::MARKER_PREFIX.len() + MAX_BOUNDARY_LEN + HttpTokens::CRLF.len();
 
 pub trait BodyReader {
     fn next_chunk(&mut self) -> Result<Option<&[u8]>, String>;
@@ -29,7 +32,7 @@ pub enum Body<'a> {
 }
 
 impl<'a> Body<'a> {
-    pub fn parse<R: Read>(buffer: &'a mut HttpBuffer<R>, length: usize, content: ContentType) -> Result<Self, String> {
+    pub fn parse<R: Read>(buffer: &'a mut HttpReader<R>, length: usize, content: ContentType) -> Result<Self, String> {
         if length == 0 {
             return Ok(Body::Empty)
         }
@@ -37,7 +40,6 @@ impl<'a> Body<'a> {
         let body_end = body_start + length;
         match content {
             MultipartFormData(boundary) => {
-                // TODO controller le boundary
                 Ok(Body::Multipart(Multipart::new(buffer, boundary, body_end)))
             }
             _ => {
@@ -48,7 +50,7 @@ impl<'a> Body<'a> {
                     }
                     Err(e) => return Err(e),
                 };
-                Ok(Body::Bytes(BodyBytes::new(buffer.as_bytes(end)?)))
+                Ok(Body::Bytes(BodyBytes::new(buffer.buf_mut().take_bytes(end)?)))
             }
         }
     }
@@ -97,21 +99,21 @@ impl<'a> BodyReader for BodyBytes<'a> {
 // revoir le nommage
 #[derive(Debug)]
 pub struct BodyStream<'a> {
-    buffer: &'a mut dyn HttpReader,
+    reader: &'a mut dyn HttpRead,
     end: usize
 }
 
 impl<'a> BodyStream<'a> {
-    pub fn new<R: Read>(buffer: &'a mut HttpBuffer<R>, end: usize) -> Self {
-        Self { buffer, end }
+    pub fn new<R: Read>(buffer: &'a mut HttpReader<R>, end: usize) -> Self {
+        Self { reader: buffer, end }
     }
 
     pub fn remaining(&self) -> usize {
-        self.end.saturating_sub(self.buffer.stream_cursor())
+        self.end.saturating_sub(self.reader.stream_cursor())
     }
 
     pub fn drain(&mut self) -> Result<(), String> {
-        self.buffer.skip_quickly(self.remaining())
+        self.reader.skip_quickly(self.remaining())
     }
 }
 
@@ -121,19 +123,91 @@ impl<'a> BodyReader for BodyStream<'a> {
         if rem == 0 {
             return Ok(None);
         }
-        self.buffer.next_chunk(rem)?;
+        self.reader.next_chunk(rem)?;
         // As an additional safety measure, never return more than 'rem'
-        let chunk_len = std::cmp::min(self.buffer.available(), rem);
-        let end = self.buffer.bytes_processed() + chunk_len;
-        Ok(Some(self.buffer.as_bytes(end)?))
+        let chunk_len = std::cmp::min(self.reader.buf().available(), rem);
+        let end = self.reader.buf().cursor() + chunk_len;
+        Ok(Some(self.reader.buf_mut().take_bytes(end)?))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Boundary {
+    buf: [u8; MAX_MARKER_LEN],
+    len: u8,
+}
+
+impl Boundary {
+    fn new(buf: [u8; MAX_MARKER_LEN], len: u8) -> Self{
+        Self {
+            buf,
+            len,
+        }
+    }
+    pub fn from_bytes(raw: &[u8]) -> Result<Self, String> {
+        let trimmed = raw.trim_ascii();
+        let unquoted = Boundary::unquote(trimmed);
+
+        Boundary::check_len(unquoted)?;
+        Boundary::check_chars(unquoted)?;
+
+        let mut buf = [0u8; MAX_MARKER_LEN];
+        let total_len = Boundary::format(&mut buf, unquoted);
+
+        Ok(Boundary::new(buf, total_len as u8))
+    }
+
+    fn unquote(raw: &[u8]) -> &[u8] {
+        raw.strip_prefix(&[HttpTokens::DOUBLE_QUOTE]).and_then(|s| s.strip_suffix(&[HttpTokens::DOUBLE_QUOTE])).unwrap_or(raw)
+    }
+
+    fn format(buf: &mut [u8; MAX_MARKER_LEN], boundary: &[u8]) ->  usize {
+        let boundary_end = HttpTokens::MARKER_PREFIX.len() + boundary.len();
+        let total_len = boundary_end + HttpTokens::CRLF.len();
+        buf[..HttpTokens::MARKER_PREFIX.len()].copy_from_slice(HttpTokens::MARKER_PREFIX);
+        buf[HttpTokens::MARKER_PREFIX.len()..boundary_end].copy_from_slice(boundary);
+        buf[boundary_end..total_len].copy_from_slice(HttpTokens::CRLF);
+        total_len
+    }
+
+    fn check_len(buf: &[u8]) -> Result<(), String> {
+        if buf.is_empty() || buf.len() > MAX_BOUNDARY_LEN {
+            return Err("Invalid multipart boundary length".to_string())
+        }
+        Ok(())
+    }
+
+    fn check_chars(buf: &[u8]) -> Result<(), String> {
+        // RFC 2046 : caractères ASCII imprimables uniquement (0x21..=0x7E) ou espace interne
+        let valid = buf.iter().all(|&b| b.is_ascii_graphic() || b == b' ')
+            && !buf.ends_with(b" ");
+        if !valid {
+            return Err("Invalid characters in multipart boundary".to_string());
+        }
+        Ok(())
+    }
+
+    pub fn as_start_marker(&self) -> &[u8] {
+        &self.buf[HttpTokens::CRLF.len()..self.len as usize]
+    }
+
+    pub fn as_marker(&self) -> &[u8] {
+        &self.buf[..self.len as usize - HttpTokens::CRLF.len()]
+    }
+
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.buf[HttpTokens::MARKER_PREFIX.len()..self.len as usize - HttpTokens::CRLF.len()]
+    }
+
+    pub fn as_str(&self) -> &str {
+        std::str::from_utf8(self.as_bytes()).unwrap()
     }
 }
 
 #[derive(Debug)]
 pub struct Multipart<'a> {
-    buffer: &'a mut dyn HttpReader,
-    b_start: Vec<u8>,
-    b_marker: Vec<u8>,
+    reader: &'a mut dyn HttpRead,
+    boundary: Boundary,
     state: MultipartReadState,
     end: usize
 }
@@ -143,14 +217,14 @@ enum MultipartReadState {
     Start,
     Core,
     Finished,
+    Aborted,
 }
 
 impl<'a> Multipart<'a> {
-    pub fn new<R: Read>(buffer: &'a mut HttpBuffer<R>, boundary: Vec<u8>, body_end: usize) -> Self {
+    pub fn new<R: Read>(buffer: &'a mut HttpReader<R>, boundary: Boundary, body_end: usize) -> Self {
         Self {
-            buffer,
-            b_start: [HttpTokens::BOUNDARY_PREFIX, boundary.as_slice(), HttpTokens::CRLF].concat(),
-            b_marker: [HttpTokens::CRLF, HttpTokens::BOUNDARY_PREFIX, boundary.as_slice()].concat(),
+            reader: buffer,
+            boundary,
             state: MultipartReadState::Start,
             end: body_end
         }
@@ -161,43 +235,55 @@ impl<'a> Multipart<'a> {
             MultipartReadState::Finished => {
                 return Ok(None);
             }
+            MultipartReadState::Aborted => {
+                return Err("Multipart stream aborted: skipped field exceeded limit".to_string());
+            }
             MultipartReadState::Start => {
-                self.buffer.consume();
-                let end = self.buffer.fill_until(&self.b_start)?;
-                self.buffer.go_forward(end - self.buffer.bytes_processed());
+                self.reader.buf_mut().consume();
+
+                let end = self.reader.fill_until(self.boundary.as_start_marker())?;
+                self.reader.buf_mut().set_cursor(end);
+                self.check_bounds()?;
+
                 self.state = MultipartReadState::Core;
             }
             MultipartReadState::Core => {
-                let marker_end = self.buffer.fill_exact(self.b_marker.len())?;
-                self.buffer.go_forward(marker_end - self.buffer.bytes_processed());
+                let marker_end = self.reader.fill_exact(self.boundary.as_marker().len())?;
+                self.reader.buf_mut().set_cursor(marker_end);
 
-                let suffix_end = self.buffer.fill_exact(2)?;
-                let suffix = self.buffer.as_bytes(suffix_end)?;
+                let suffix_end = self.reader.fill_exact(2)?;
+                let suffix = self.reader.buf_mut().take_bytes(suffix_end)?;
+                let is_finished = suffix == HttpTokens::BOUNDARY_PREFIX;
+                let not_crlf = suffix != HttpTokens::CRLF;
 
-                if suffix == b"--" {
+                self.check_bounds()?;
+
+                if is_finished {
                     self.state = MultipartReadState::Finished;
-                    self.buffer.consume();
+                    self.reader.buf_mut().consume();
                     return Ok(None);
-                } else if suffix != b"\r\n" {
+                } else if not_crlf {
+                    self.state = MultipartReadState::Aborted;
                     return Err("Malformed multipart boundary suffix".to_string());
                 }
             }
         }
-        self.buffer.consume();
+        self.reader.buf_mut().consume();
 
         // 3. Lecture des en-têtes du champ jusqu'à "\r\n\r\n"
-        let headers_end = self.buffer.fill_until(HttpTokens::DOUBLE_CRLF)?;
+        let headers_end = self.reader.fill_until(HttpTokens::DOUBLE_CRLF)?;
 
-        let raw_headers = std::str::from_utf8(self.buffer.slice(0..headers_end))
+        let raw_headers = std::str::from_utf8(&self.reader.buf()[..headers_end])
             .map_err(|_| "Multipart headers are not valid UTF-8".to_string())?;
 
         // 4. Extraction des plages d'index (start, end) en zéro-copie
-        let name_range = extract_attribute_range(raw_headers, "name")
+        let name_range = MultipartField::extract_attribute_range(raw_headers, "name")
             .ok_or_else(|| "Missing 'name' attribute in Content-Disposition".to_string())?;
-        let filename_range = extract_attribute_range(raw_headers, "filename");
+        let filename_range = MultipartField::extract_attribute_range(raw_headers, "filename");
 
         // On positionne le curseur juste après "\r\n\r\n" (début du corps du champ)
-        self.buffer.go_forward(headers_end - self.buffer.bytes_processed());
+        self.reader.buf_mut().set_cursor(headers_end);
+        self.check_bounds()?;
 
         Ok(Some(MultipartField {
             multi: self,
@@ -208,51 +294,35 @@ impl<'a> Multipart<'a> {
         }))
     }
 
+    fn ensure_within_bounds(&mut self, needed: usize) -> Result<(), String> {
+        if needed > self.remaining() {
+            self.state = MultipartReadState::Aborted;
+            return Err("Multipart stream exceeded Content-Length".to_string());
+        }
+        Ok(())
+    }
+
+    fn check_bounds(&mut self) -> Result<(), String> {
+        if self.reader.stream_cursor() > self.end {
+            self.state = MultipartReadState::Aborted;
+            return Err("Multipart stream exceeded Content-Length".to_string());
+        }
+        Ok(())
+    }
+
     pub fn drain(&mut self) -> Result<(), String> {
-        self.buffer.skip_quickly(self.remaining())
-    }
-    pub fn remaining(&self) -> usize {
-        self.end.saturating_sub(self.buffer.stream_cursor())
-    }
-}
-
-
-// à mettre dans field
-fn extract_attribute_range(header: &str, key: &str) -> Option<Range<usize>> {
-    let mut search_offset = 0;
-
-    while let Some(rel_idx) = header[search_offset..].find(key) {
-        let key_start = search_offset + rel_idx;
-        let after_key = key_start + key.len();
-
-        // Vérifie que la clé est bien précédée du début, d'un espace ou d'un ';'
-        // et suivie immédiatement de '='
-        let valid_prefix = key_start == 0
-            || matches!(
-                header.as_bytes()[key_start - 1],
-                b' ' | b';' | b'\t' | b'\r' | b'\n'
-            );
-
-        if valid_prefix && header[after_key..].starts_with('=') {
-            let val_start_raw = after_key + 1;
-            let remainder = &header[val_start_raw..];
-
-            if remainder.starts_with('"') {
-                let inner_start = val_start_raw + 1;
-                let end_rel = header[inner_start..].find('"')?;
-                return Some(inner_start..(inner_start + end_rel));
-            } else {
-                let end_rel = remainder
-                    .find(|c: char| c == ';' || c.is_whitespace())
-                    .unwrap_or(remainder.len());
-                return Some(val_start_raw..(val_start_raw + end_rel));
+        match self.state {
+            MultipartReadState::Aborted => {
+                Err("Cannot keep-alive: multipart stream was aborted".to_string())
+            }
+            _ => {
+                self.reader.skip_quickly(self.remaining())
             }
         }
-
-        search_offset = after_key;
     }
-
-    None
+    pub fn remaining(&self) -> usize {
+        self.end.saturating_sub(self.reader.stream_cursor())
+    }
 }
 
 pub enum FieldBodyReadState {
@@ -269,13 +339,14 @@ pub struct MultipartField<'f, 'a> {
 }
 
 impl<'f, 'a> MultipartField<'f, 'a> {
+    const MAX_FIELD_SKIP_BYTES: usize = 64 * 1024;
     pub fn name(&self) -> &str {
-        std::str::from_utf8(self.multi.buffer.slice(self.name_range.clone())).unwrap()
+        std::str::from_utf8(&self.multi.reader.buf()[self.name_range.clone()]).unwrap()
     }
 
     pub fn filename(&self) -> Option<&str> {
         match self.filename_range.clone() {
-            Some(range) => Some(std::str::from_utf8(self.multi.buffer.slice(range)).unwrap()),
+            Some(range) => Some(std::str::from_utf8(&self.multi.reader.buf()[range]).unwrap()),
             None => None
         }
     }
@@ -285,6 +356,67 @@ impl<'f, 'a> MultipartField<'f, 'a> {
         self.write_to(&mut bytes)?;
         String::from_utf8(bytes).map_err(|_| "Field content is not valid UTF-8".to_string())
     }
+
+    pub fn skip(&mut self) -> Result<(), String> {
+        loop {
+            match self.next_chunk() {
+                Ok(Some(_)) => continue,
+                Ok(None) => return Ok(()),
+                Err(e) => {
+                    // if it fails 'consumed' is false so 'drop' set 'state' to 'Aborted'
+                    return Err(e);
+                }
+            }
+        }
+    }
+
+    fn extract_attribute_range(header: &str, key: &str) -> Option<Range<usize>> {
+        let mut search_offset = 0;
+
+        while let Some(rel_idx) = header[search_offset..].find(key) {
+            let key_start = search_offset + rel_idx;
+            let after_key = key_start + key.len();
+
+            // Vérifie que la clé est bien précédée du début, d'un espace ou d'un ';'
+            // et suivie immédiatement de '='
+            let valid_prefix = key_start == 0
+                || matches!(
+                header.as_bytes()[key_start - 1],
+                b' ' | b';' | b'\t' | b'\r' | b'\n'
+            );
+
+            if valid_prefix && header[after_key..].starts_with('=') {
+                let val_start_raw = after_key + 1;
+                let remainder = &header[val_start_raw..];
+
+                if remainder.starts_with('"') {
+                    let inner_start = val_start_raw + 1;
+                    let end_rel = header[inner_start..].find('"')?;
+                    return Some(inner_start..(inner_start + end_rel));
+                } else {
+                    let end_rel = remainder
+                        .find(|c: char| c == ';' || c.is_whitespace())
+                        .unwrap_or(remainder.len());
+                    return Some(val_start_raw..(val_start_raw + end_rel));
+                }
+            }
+
+            search_offset = after_key;
+        }
+
+        None
+    }
+
+    fn drain(&mut self) -> Result<(), String> {
+        let mut drained = 0;
+        while let Some(chunk) = self.next_chunk()? {
+            drained += chunk.len();
+            if drained > Self::MAX_FIELD_SKIP_BYTES {
+                return Err("Field exceeds skip limit".to_string());
+            }
+        }
+        Ok(())
+    }
 }
 
 impl<'f, 'a> BodyReader for MultipartField<'f, 'a> {
@@ -292,26 +424,32 @@ impl<'f, 'a> BodyReader for MultipartField<'f, 'a> {
         if self.consumed {
             return Ok(None);
         }
-        match self.multi.buffer.next_chunk_until(&self.multi.b_marker, self.headers_end)?
+        let range = match self
+            .multi
+            .reader
+            .next_chunk_until(self.multi.boundary.as_marker(), self.headers_end)?
         {
             FieldBodyReadState::Complete(range) => {
                 self.consumed = true;
                 if range.is_empty() {
                     return Ok(None);
                 }
-                Ok(Some(self.multi.buffer.as_bytes(range.end)?))
+                range
             }
-            FieldBodyReadState::Partial(range) => {
-                Ok(Some(self.multi.buffer.as_bytes(range.end)?))
-            }
-        }
+            FieldBodyReadState::Partial(range) => range,
+        };
+
+        let read = range.end - self.multi.reader.buf().cursor();
+        self.multi.ensure_within_bounds(read)?;
+
+        Ok(Some(self.multi.reader.buf_mut().take_bytes(range.end)?))
     }
 }
 
 impl<'f, 'a> Drop for MultipartField<'f, 'a> {
     fn drop(&mut self) {
-        if !self.consumed {
-            while let Ok(Some(_)) = self.next_chunk() {}
+        if !self.consumed && self.drain().is_err() {
+            self.multi.state = MultipartReadState::Aborted
         }
     }
 }
@@ -378,10 +516,10 @@ mod tests {
 
         // On simule un réseau qui envoie seulement 3 octets par paquet TCP !
         let reader = SlowReader::new(raw_payload.as_bytes(), 3);
-        let mut buffer = HttpBuffer::new(reader);
+        let mut buffer = HttpReader::new(reader);
         let body_start = buffer.stream_cursor();
         let body_end = body_start + raw_payload.len();
-        let mut multipart = Multipart::new(&mut buffer, "MYBOUNDARY".as_bytes().to_vec(), body_end);
+        let mut multipart = Multipart::new(&mut buffer, Boundary::from_bytes("MYBOUNDARY".as_bytes()).unwrap(), body_end);
 
         // 1. Vérification du premier champ texte
         {
@@ -423,7 +561,7 @@ mod tests {
         // Un appel supplémentaire doit continuer à renvoyer Ok(None) proprement
         assert!(multipart.next_field().unwrap().is_none());
         println!("{:?}", multipart);
-        assert_eq!(multipart.buffer.skip_quickly(15), Err("Stream ended unexpectedly before reading total bytes".to_string()));
+        assert_eq!(multipart.reader.skip_quickly(15), Err("Stream ended unexpectedly before reading total bytes".to_string()));
         assert_eq!(multipart.drain(), Ok(()));
         // Vérifie qu'il ne reste plus rien dans le reader (épilogue inclus)
         let mut leftover = Vec::new();

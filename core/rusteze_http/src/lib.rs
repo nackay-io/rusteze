@@ -6,7 +6,7 @@ mod parser;
 
 use std::str::FromStr;
 
-pub use utils::buffer::{HttpBuffer, FrozenBuf, HttpReader};
+pub use utils::buffer::{HttpReader, FrozenBuf, HttpRead};
 pub use request::{Method, Request};
 pub use parser::request_line::RequestLine;
 pub use parser::headers::Headers;
@@ -16,7 +16,8 @@ pub use uri::fmt::from_param::FromParam;
 pub use response::{respond_html, Response};
 pub use uri::fmt::percent_encoding::{UriCodecExt, UriDecodeError};
 pub use utils::reader::DynBuf;
-
+use crate::parser::body::Boundary;
+use crate::parser::HttpTokens;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HttpVersion {
@@ -66,7 +67,7 @@ pub enum ContentType {
     ImageGif,
     ImageSvg,
     ApplicationXWwwFormUrlEncoded,
-    MultipartFormData(Vec<u8>),
+    MultipartFormData(Boundary),
 }
 
 macro_rules! match_content_types {
@@ -97,7 +98,7 @@ impl ContentType {
             ImageGif => "image/gif",
             ImageSvg => "image/svg+xml",
             ApplicationXWwwFormUrlEncoded => "application/x-www-form-urlencoded",
-            MultipartFormData(boundary) => format!("multipart/form-data; boundary={}", String::from_utf8_lossy(boundary)),
+            MultipartFormData(boundary) => format!("multipart/form-data; boundary={}", boundary.as_str()),
         })
     }
 
@@ -116,27 +117,40 @@ impl ContentType {
         }
     }
 
-    pub fn from_str(raw: &str) -> Self {
-        match raw {
-            v if v.contains("text/html") => Self::TextHtml,
-            v if v.contains("text/css") => Self::TextCss,
-            v if v.contains("application/json") => Self::ApplicationJson,
-            v if v.contains("application/javascript") => Self::ApplicationJavascript,
-            v if v.contains("image/png") => Self::ImagePng,
-            v if v.contains("image/jpeg") => Self::ImageJpeg,
-            v if v.contains("image/svg+xml") => Self::ImageSvg,
-            v if v.contains("text/plain") => Self::TextPlain,
-            v if v.contains("application/x-www-form-urlencoded") => Self::ApplicationXWwwFormUrlEncoded,
-            v if v.contains("multipart/form-data") => Self::multipart(v),
-            _ => Self::ApplicationOctetStream,
-        }
-    }
+    fn multipart(bytes: &[u8]) -> Result<Self, String> {
+        let pos = bytes
+            .windows(HttpTokens::BOUNDARY_PARAM.len())
+            .position(|w| w.eq_ignore_ascii_case(HttpTokens::BOUNDARY_PARAM))
+            .ok_or_else(|| "Missing boundary in multipart Content-Type".to_string())?;
 
-    fn multipart(value: &str) -> Self {
-        if let Some(pos) = value.find("boundary=") {
-            return Self::MultipartFormData(value[pos + 9..].as_bytes().to_vec());
+        let tail = &bytes[std::cmp::min(pos + HttpTokens::BOUNDARY_PARAM.len(), bytes.len())..];
+        let raw_boundary = match tail.iter().position(|&b| b == HttpTokens::PARAM_SEP) {
+            Some(semi) => &tail[.. semi],
+            None => &tail,
+        };
+
+        let boundary = Boundary::from_bytes(raw_boundary)?;
+        Ok(Self::MultipartFormData(boundary))
+    }
+}
+
+impl FromStr for ContentType {
+    type Err = String;
+
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
+        match raw {
+            v if v.contains("text/html") => Ok(Self::TextHtml),
+            v if v.contains("text/css") => Ok(Self::TextCss),
+            v if v.contains("application/json") => Ok(Self::ApplicationJson),
+            v if v.contains("application/javascript") => Ok(Self::ApplicationJavascript),
+            v if v.contains("image/png") => Ok(Self::ImagePng),
+            v if v.contains("image/jpeg") => Ok(Self::ImageJpeg),
+            v if v.contains("image/svg+xml") => Ok(Self::ImageSvg),
+            v if v.contains("text/plain") => Ok(Self::TextPlain),
+            v if v.contains("application/x-www-form-urlencoded") => Ok(Self::ApplicationXWwwFormUrlEncoded),
+            v if v.contains("multipart/form-data") => Self::multipart(v.as_bytes()),
+            _ => Ok(Self::ApplicationOctetStream),
         }
-        Self::MultipartFormData(Vec::new())
     }
 }
 
