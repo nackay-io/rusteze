@@ -5,6 +5,7 @@ use rusteze_http::{FrozenBuf, HttpReader, Request, HttpRead};
 use crate::Router;
 use crate::server::client::Client;
 
+// Revoir le temps à la baisse
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub struct Connection<S: Read + Write> {
@@ -36,7 +37,6 @@ impl Connection<TcpStream> {
 impl<S: Read + Write> Connection<S> {
     pub fn handle_client(&mut self, router: &Router) -> Result<(), String> {
         loop {
-            // 1. Lire et parser la requête suivante
             let mut request = match self.handle_next_request() {
                 Ok(req) => req,
                 Err(e) if e == "Connection closed" => return Ok(()),
@@ -64,10 +64,10 @@ impl<S: Read + Write> Connection<S> {
 
     pub fn handle_next_request(&mut self) -> Result<Request<'_>, String> {
         self.reader.buf_mut().consume();
-        if !self.reader.ensure_has_data()? {
+        if !self.reader.ensure_has_data().map_err(|_| "Erreur lors de la lecture")? {
             return Err("Connection closed".to_string())
         }
 
-        Ok(Request::parse(&mut self.reader, &mut self.frozen_buf)?)
+        Ok(Request::parse(&mut self.reader, &mut self.frozen_buf).map_err(|_| "Erreur durant le parsing de la request")?)
     }
 }

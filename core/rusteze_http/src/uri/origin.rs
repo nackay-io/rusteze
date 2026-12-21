@@ -25,7 +25,7 @@ impl<'a> Origin<'a> {
         }
     }
 
-    fn query_segments(&self) -> Option<Segments<Query>> {
+    fn query_segments(&'a self) -> Option<Segments<'a, Query>> {
         let query_str = match &self.query {
             Some(Cow::Borrowed(s)) => s,
             Some(Cow::Owned(s)) => s.as_str(),

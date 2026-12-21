@@ -3,6 +3,7 @@ use std::str::FromStr;
 
 use crate::{FrozenBuf, HttpReader, HttpVersion, Path, Segments, HttpRead};
 use crate::parser::body::Body;
+use crate::parser::error::HttpError;
 use crate::parser::HttpTokens;
 use crate::parser::headers::Headers;
 use crate::parser::request_line::RequestLine;
@@ -21,11 +22,11 @@ macro_rules! define_methods {
         }
 
         impl FromStr for Method {
-            type Err = String;
+            type Err = &'static str;
             fn from_str(s: &str) -> Result<Self, Self::Err> {
                 match s {
                     $( $name => Ok(Method::$variant), )*
-                    _ => Err("Error, the request method is wrong".to_string())
+                    _ => Err("request method is wrong")
                 }
             }
         }
@@ -66,7 +67,7 @@ impl<'a> Request<'a> {
         if !method.has_body() {
             return None;
         }
-        headers.get_content_length()
+        headers.content_length()
     }
 
     pub fn get_method(&self) -> &Method {
@@ -101,32 +102,33 @@ impl<'a> Request<'a> {
         }
     }
 
-    pub fn parse<R: Read>(reader: &'a mut HttpReader<R>, frozen_buf: &'a mut FrozenBuf, ) -> Result<Self, String> {
+    pub fn parse<R: Read>(reader: &'a mut HttpReader<R>, frozen_buf: &'a mut FrozenBuf, ) -> Result<Self, HttpError> {
         let (request_line, headers) = Self::parse_head(reader, frozen_buf)?;
         let body = Self::parse_body(reader, &request_line, &headers)?;
 
         Ok(Self::new(request_line, headers, body))
     }
 
-    fn parse_head<R: Read>(sliding_buf: &mut HttpReader<R>, frozen_buf: &'a mut FrozenBuf) -> Result<(RequestLine<'a>, Headers<'a>), String> {
-        let end = sliding_buf.fill_until(HttpTokens::DOUBLE_CRLF)?;
+    fn parse_head<R: Read>(sliding_buf: &mut HttpReader<R>, frozen_buf: &'a mut FrozenBuf) -> Result<(RequestLine<'a>, Headers<'a>), HttpError> {
+        // todo voir pour traiter directement les u8
+        let end = sliding_buf.fill_until(HttpTokens::HEADER_END)?;
         frozen_buf.reload(sliding_buf.buf_mut().take_bytes(end)?);
         sliding_buf.buf_mut().consume();
         let raw_headers = frozen_buf.as_str()?;
         let (rl_str, headers_str) = raw_headers
-            .split_once(HttpTokens::CRLF_STR)
-            .ok_or_else(|| "Missing CRLF after request line".to_string())?;
+            .split_once("\r\n")
+            .ok_or_else(|| HttpError::BadRequest("Missing CRLF after request line"))?;
 
-        Ok((RequestLine::parse(rl_str)?, Headers::parse(headers_str)))
+        Ok((RequestLine::parse(rl_str)?, Headers::new(headers_str)))
     }
 
-    fn parse_body<R: Read>(sliding_buf: &'a mut HttpReader<R>, request_line: &RequestLine<'a>, headers: &Headers<'a>) -> Result<Body<'a>, String> {
+    fn parse_body<R: Read>(sliding_buf: &'a mut HttpReader<R>, request_line: &RequestLine<'a>, headers: &Headers<'a>) -> Result<Body<'a>, HttpError> {
         let Some(len) = Self::has_body(&request_line.method, headers) else {
             return Ok(Body::Empty);
         };
 
         let content_type = headers
-            .get_content_type()
+            .content_type()
             .transpose()?
             .unwrap_or_default();
 

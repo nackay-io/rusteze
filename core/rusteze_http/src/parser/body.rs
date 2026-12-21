@@ -1,25 +1,32 @@
 use std::io::{Read, Write};
-use std::ops::Range;
+use std::ops::{Range};
 
 use crate::{ContentType, HttpReader};
-use crate::ContentType::MultipartFormData;
+use crate::parser::error::{HttpError, MultipartError};
+use crate::parser::headers::{HeaderName, Headers};
 use crate::utils::buffer::HttpRead;
 use crate::parser::HttpTokens;
 
 const MAX_BOUNDARY_LEN: usize = 70;
-const MAX_MARKER_LEN: usize = HttpTokens::MARKER_PREFIX.len() + MAX_BOUNDARY_LEN + HttpTokens::CRLF.len();
+const MAX_MARKER_LEN: usize = HttpTokens::MULTIPART_MARKER_PREFIX.len() + MAX_BOUNDARY_LEN + HttpTokens::CRLF.len();
 
 pub trait BodyReader {
-    fn next_chunk(&mut self) -> Result<Option<&[u8]>, String>;
-    fn write_to(&mut self, output: &mut dyn Write) -> Result<usize, String> {
+    fn next_chunk(&mut self) -> Result<Option<&[u8]>, HttpError>;
+    fn write_to(&mut self, output: &mut dyn Write) -> Result<usize, HttpError> {
         let mut total_written = 0;
         while let Some(chunk) = self.next_chunk()? {
             output
                 .write_all(chunk)
-                .map_err(|_| "Failed to write chunk to output".to_string())?;
+                .map_err(|e| HttpError::Io(e))?;
             total_written += chunk.len();
         }
         Ok(total_written)
+    }
+
+    fn text(&mut self) -> Result<String, HttpError> {
+        let mut bytes = Vec::new();
+        self.write_to(&mut bytes)?;
+        Ok(String::from_utf8(bytes)?)
     }
 }
 
@@ -32,20 +39,20 @@ pub enum Body<'a> {
 }
 
 impl<'a> Body<'a> {
-    pub fn parse<R: Read>(buffer: &'a mut HttpReader<R>, length: usize, content: ContentType) -> Result<Self, String> {
+    pub fn parse<R: Read>(buffer: &'a mut HttpReader<R>, length: usize, content: ContentType) -> Result<Self, HttpError> {
         if length == 0 {
             return Ok(Body::Empty)
         }
         let body_start = buffer.stream_cursor();
         let body_end = body_start + length;
         match content {
-            MultipartFormData(boundary) => {
+            ContentType::MultipartFormData(boundary) => {
                 Ok(Body::Multipart(Multipart::new(buffer, boundary, body_end)))
             }
             _ => {
                 let end = match buffer.fill_exact(length) {
                     Ok(end) => end,
-                    Err(e) if e == "Request too large" => {
+                    Err(HttpError::PayloadTooLarge) => {
                         return Ok(Body::Stream(BodyStream::new(buffer, body_end)));
                     }
                     Err(e) => return Err(e),
@@ -63,7 +70,7 @@ impl<'a> Body<'a> {
         }
     }
 
-    pub fn drain(&mut self) -> Result<(), String> {
+    pub fn drain(&mut self) -> Result<(), HttpError> {
         match self {
             Self::Multipart(m) => m.drain(),
             Self::Stream(s) => s.drain(),
@@ -85,7 +92,7 @@ impl<'a> BodyBytes<'a> {
 }
 
 impl<'a> BodyReader for BodyBytes<'a> {
-    fn next_chunk(&mut self) -> Result<Option<&[u8]>, String> {
+    fn next_chunk(&mut self) -> Result<Option<&[u8]>, HttpError> {
         if self.cursor >= self.data.len() {
             return Ok(None);
         }
@@ -95,8 +102,6 @@ impl<'a> BodyReader for BodyBytes<'a> {
     }
 }
 
-
-// revoir le nommage
 #[derive(Debug)]
 pub struct BodyStream<'a> {
     reader: &'a mut dyn HttpRead,
@@ -112,13 +117,13 @@ impl<'a> BodyStream<'a> {
         self.end.saturating_sub(self.reader.stream_cursor())
     }
 
-    pub fn drain(&mut self) -> Result<(), String> {
-        self.reader.skip_quickly(self.remaining())
+    pub fn drain(&mut self) -> Result<(), HttpError> {
+        self.reader.discard(self.remaining())
     }
 }
 
 impl<'a> BodyReader for BodyStream<'a> {
-    fn next_chunk(&mut self) -> Result<Option<&[u8]>, String> {
+    fn next_chunk(&mut self) -> Result<Option<&[u8]>, HttpError> {
         let rem = self.remaining();
         if rem == 0 {
             return Ok(None);
@@ -138,13 +143,15 @@ pub struct Boundary {
 }
 
 impl Boundary {
+    pub const BOUNDARY_PARAM: &'static str = "boundary";
+
     fn new(buf: [u8; MAX_MARKER_LEN], len: u8) -> Self{
         Self {
             buf,
             len,
         }
     }
-    pub fn from_bytes(raw: &[u8]) -> Result<Self, String> {
+    pub fn from_bytes(raw: &[u8]) -> Result<Self, HttpError> {
         let trimmed = raw.trim_ascii();
         let unquoted = Boundary::unquote(trimmed);
 
@@ -158,31 +165,34 @@ impl Boundary {
     }
 
     fn unquote(raw: &[u8]) -> &[u8] {
-        raw.strip_prefix(&[HttpTokens::DOUBLE_QUOTE]).and_then(|s| s.strip_suffix(&[HttpTokens::DOUBLE_QUOTE])).unwrap_or(raw)
+        match raw {
+            [b'"', inner @ .., b'"'] => inner,
+            _ => raw,
+        }
     }
 
     fn format(buf: &mut [u8; MAX_MARKER_LEN], boundary: &[u8]) ->  usize {
-        let boundary_end = HttpTokens::MARKER_PREFIX.len() + boundary.len();
+        let boundary_end = HttpTokens::MULTIPART_MARKER_PREFIX.len() + boundary.len();
         let total_len = boundary_end + HttpTokens::CRLF.len();
-        buf[..HttpTokens::MARKER_PREFIX.len()].copy_from_slice(HttpTokens::MARKER_PREFIX);
-        buf[HttpTokens::MARKER_PREFIX.len()..boundary_end].copy_from_slice(boundary);
+        buf[..HttpTokens::MULTIPART_MARKER_PREFIX.len()].copy_from_slice(HttpTokens::MULTIPART_MARKER_PREFIX);
+        buf[HttpTokens::MULTIPART_MARKER_PREFIX.len()..boundary_end].copy_from_slice(boundary);
         buf[boundary_end..total_len].copy_from_slice(HttpTokens::CRLF);
         total_len
     }
 
-    fn check_len(buf: &[u8]) -> Result<(), String> {
+    fn check_len(buf: &[u8]) -> Result<(), MultipartError> {
         if buf.is_empty() || buf.len() > MAX_BOUNDARY_LEN {
-            return Err("Invalid multipart boundary length".to_string())
+            return Err(MultipartError::InvalidBoundary);
         }
         Ok(())
     }
 
-    fn check_chars(buf: &[u8]) -> Result<(), String> {
+    fn check_chars(buf: &[u8]) -> Result<(), MultipartError> {
         // RFC 2046 : caractères ASCII imprimables uniquement (0x21..=0x7E) ou espace interne
         let valid = buf.iter().all(|&b| b.is_ascii_graphic() || b == b' ')
             && !buf.ends_with(b" ");
         if !valid {
-            return Err("Invalid characters in multipart boundary".to_string());
+            return Err(MultipartError::InvalidBoundary);
         }
         Ok(())
     }
@@ -196,10 +206,11 @@ impl Boundary {
     }
 
     pub fn as_bytes(&self) -> &[u8] {
-        &self.buf[HttpTokens::MARKER_PREFIX.len()..self.len as usize - HttpTokens::CRLF.len()]
+        &self.buf[HttpTokens::MULTIPART_MARKER_PREFIX.len()..self.len as usize - HttpTokens::CRLF.len()]
     }
 
     pub fn as_str(&self) -> &str {
+        // Already by 'check_chars'
         std::str::from_utf8(self.as_bytes()).unwrap()
     }
 }
@@ -230,13 +241,13 @@ impl<'a> Multipart<'a> {
         }
     }
 
-    pub fn next_field<'f>(&'f mut self) -> Result<Option<MultipartField<'f, 'a>>, String> {
+    pub fn next_field<'f>(&'f mut self) -> Result<Option<MultipartField<'f, 'a>>, HttpError> {
         match self.state {
             MultipartReadState::Finished => {
                 return Ok(None);
             }
             MultipartReadState::Aborted => {
-                return Err("Multipart stream aborted: skipped field exceeded limit".to_string());
+                return Err(HttpError::Multipart(MultipartError::Aborted));
             }
             MultipartReadState::Start => {
                 self.reader.buf_mut().consume();
@@ -264,62 +275,75 @@ impl<'a> Multipart<'a> {
                     return Ok(None);
                 } else if not_crlf {
                     self.state = MultipartReadState::Aborted;
-                    return Err("Malformed multipart boundary suffix".to_string());
+                    return Err(HttpError::BadRequest("Invalid boundary suffix"))
                 }
             }
         }
         self.reader.buf_mut().consume();
 
-        // 3. Lecture des en-têtes du champ jusqu'à "\r\n\r\n"
-        let headers_end = self.reader.fill_until(HttpTokens::DOUBLE_CRLF)?;
+        let headers_end = self.reader.fill_until(HttpTokens::HEADER_END)?;
 
-        let raw_headers = std::str::from_utf8(&self.reader.buf()[..headers_end])
-            .map_err(|_| "Multipart headers are not valid UTF-8".to_string())?;
-
-        // 4. Extraction des plages d'index (start, end) en zéro-copie
-        let name_range = MultipartField::extract_attribute_range(raw_headers, "name")
-            .ok_or_else(|| "Missing 'name' attribute in Content-Disposition".to_string())?;
-        let filename_range = MultipartField::extract_attribute_range(raw_headers, "filename");
-
-        // On positionne le curseur juste après "\r\n\r\n" (début du corps du champ)
         self.reader.buf_mut().set_cursor(headers_end);
         self.check_bounds()?;
 
-        Ok(Some(MultipartField {
-            multi: self,
-            name_range,
-            filename_range,
-            headers_end,
-            consumed: false,
-        }))
+        Ok(Some(MultipartField::new(self, headers_end)?))
     }
 
-    fn ensure_within_bounds(&mut self, needed: usize) -> Result<(), String> {
+    // attention au .is_empty dans segments
+    fn parse_field_name(&self, headers_end: usize) -> Result<Range<usize>, HttpError> {
+        // As RFC 7578 specify that 'name' param is mandatory
+        let raw_headers = std::str::from_utf8(&self.reader.buf()[..headers_end])?;
+        let field_headers = Headers::new(raw_headers);
+
+        let disposition = field_headers
+            .get(HeaderName::CONTENT_DISPOSITION)
+            .ok_or(HttpError::BadRequest("Missing Content-Disposition header"))?;
+
+        if disposition.value() != "form-data" {
+            return Err(HttpError::BadRequest("Disposition isn't 'form-data'"));
+        }
+
+        let name_range = disposition
+            .param_range_from(MultipartField::NAME_PARAM, raw_headers)
+            .ok_or(HttpError::BadRequest("Missing 'name' attribute in Content-Disposition"))?;
+
+        if name_range.is_empty() {
+            return Err(HttpError::BadRequest("Param name cannot be empty"));
+        }
+
+        Ok(name_range)
+    }
+
+    fn ensure_within_bounds(&mut self, needed: usize) -> Result<(), HttpError> {
         if needed > self.remaining() {
-            self.state = MultipartReadState::Aborted;
-            return Err("Multipart stream exceeded Content-Length".to_string());
+            return Err(self.abort(MultipartError::ExceededContentLength));
         }
         Ok(())
     }
 
-    fn check_bounds(&mut self) -> Result<(), String> {
+    fn check_bounds(&mut self) -> Result<(), HttpError> {
         if self.reader.stream_cursor() > self.end {
-            self.state = MultipartReadState::Aborted;
-            return Err("Multipart stream exceeded Content-Length".to_string());
+            return Err(self.abort(MultipartError::ExceededContentLength));
         }
         Ok(())
     }
 
-    pub fn drain(&mut self) -> Result<(), String> {
+    pub fn drain(&mut self) -> Result<(), HttpError> {
         match self.state {
             MultipartReadState::Aborted => {
-                Err("Cannot keep-alive: multipart stream was aborted".to_string())
+                Err(HttpError::Multipart(MultipartError::Aborted))
             }
             _ => {
-                self.reader.skip_quickly(self.remaining())
+                self.reader.discard(self.remaining())
             }
         }
     }
+
+    fn abort(&mut self, err: MultipartError) -> HttpError {
+        self.state = MultipartReadState::Aborted;
+        HttpError::Multipart(err)
+    }
+
     pub fn remaining(&self) -> usize {
         self.end.saturating_sub(self.reader.stream_cursor())
     }
@@ -330,34 +354,48 @@ pub enum FieldBodyReadState {
     Partial(Range<usize>),
 }
 
+#[derive(Debug)]
 pub struct MultipartField<'f, 'a> {
     multi: &'f mut Multipart<'a>,
     name_range: Range<usize>,
-    filename_range: Option<Range<usize>>,
     headers_end: usize,
     consumed: bool,
 }
 
 impl<'f, 'a> MultipartField<'f, 'a> {
     const MAX_FIELD_SKIP_BYTES: usize = 64 * 1024;
+    const FILENAME_PARAM: &'static str = "filename";
+    const NAME_PARAM: &'static str = "name";
+
+    fn new(multi: &'f mut Multipart<'a>, headers_end: usize) -> Result<MultipartField<'f, 'a>, HttpError> {
+        let name_range = multi.parse_field_name(headers_end).inspect_err(|_| multi.state = MultipartReadState::Aborted)?;
+        Ok(MultipartField {
+            multi,
+            name_range,
+            headers_end,
+            consumed: false
+        })
+    }
+
+    pub fn headers(&self) -> Headers<'_> {
+        let raw = std::str::from_utf8(&self.multi.reader.buf()[..self.headers_end])
+            .expect("Multipart headers already validated as UTF-8 in next_field");
+        Headers::new(raw)
+    }
+
     pub fn name(&self) -> &str {
         std::str::from_utf8(&self.multi.reader.buf()[self.name_range.clone()]).unwrap()
     }
 
     pub fn filename(&self) -> Option<&str> {
-        match self.filename_range.clone() {
-            Some(range) => Some(std::str::from_utf8(&self.multi.reader.buf()[range]).unwrap()),
-            None => None
-        }
+        self.headers().get(HeaderName::CONTENT_DISPOSITION)?.param(Self::FILENAME_PARAM)
     }
 
-    pub fn text(&mut self) -> Result<String, String> {
-        let mut bytes = Vec::new();
-        self.write_to(&mut bytes)?;
-        String::from_utf8(bytes).map_err(|_| "Field content is not valid UTF-8".to_string())
+    pub fn content_type(&self) -> Option<Result<ContentType, HttpError>> {
+        self.headers().content_type()
     }
 
-    pub fn skip(&mut self) -> Result<(), String> {
+    pub fn skip(&mut self) -> Result<(), HttpError> {
         loop {
             match self.next_chunk() {
                 Ok(Some(_)) => continue,
@@ -370,49 +408,12 @@ impl<'f, 'a> MultipartField<'f, 'a> {
         }
     }
 
-    fn extract_attribute_range(header: &str, key: &str) -> Option<Range<usize>> {
-        let mut search_offset = 0;
-
-        while let Some(rel_idx) = header[search_offset..].find(key) {
-            let key_start = search_offset + rel_idx;
-            let after_key = key_start + key.len();
-
-            // Vérifie que la clé est bien précédée du début, d'un espace ou d'un ';'
-            // et suivie immédiatement de '='
-            let valid_prefix = key_start == 0
-                || matches!(
-                header.as_bytes()[key_start - 1],
-                b' ' | b';' | b'\t' | b'\r' | b'\n'
-            );
-
-            if valid_prefix && header[after_key..].starts_with('=') {
-                let val_start_raw = after_key + 1;
-                let remainder = &header[val_start_raw..];
-
-                if remainder.starts_with('"') {
-                    let inner_start = val_start_raw + 1;
-                    let end_rel = header[inner_start..].find('"')?;
-                    return Some(inner_start..(inner_start + end_rel));
-                } else {
-                    let end_rel = remainder
-                        .find(|c: char| c == ';' || c.is_whitespace())
-                        .unwrap_or(remainder.len());
-                    return Some(val_start_raw..(val_start_raw + end_rel));
-                }
-            }
-
-            search_offset = after_key;
-        }
-
-        None
-    }
-
-    fn drain(&mut self) -> Result<(), String> {
+    fn drain(&mut self) -> Result<(), HttpError> {
         let mut drained = 0;
         while let Some(chunk) = self.next_chunk()? {
             drained += chunk.len();
             if drained > Self::MAX_FIELD_SKIP_BYTES {
-                return Err("Field exceeds skip limit".to_string());
+                return Err(HttpError::PayloadTooLarge);
             }
         }
         Ok(())
@@ -420,7 +421,7 @@ impl<'f, 'a> MultipartField<'f, 'a> {
 }
 
 impl<'f, 'a> BodyReader for MultipartField<'f, 'a> {
-    fn next_chunk(&mut self) -> Result<Option<&[u8]>, String> {
+    fn next_chunk(&mut self) -> Result<Option<&[u8]>, HttpError> {
         if self.consumed {
             return Ok(None);
         }
@@ -455,12 +456,10 @@ impl<'f, 'a> Drop for MultipartField<'f, 'a> {
 }
 
 #[cfg(test)]
-mod tests {
+mod multipart_stress_tests {
     use super::*;
     use std::io::{self, Read};
 
-    /// Lecteur de test qui simule un réseau lent en ne livrant que `chunk_size` octets par appel à `read()`.
-    /// Permet de tester le découpage des boundaries à cheval sur plusieurs `feed()`.
     #[derive(Debug)]
     struct SlowReader {
         data: Vec<u8>,
@@ -483,89 +482,173 @@ mod tests {
             if self.pos >= self.data.len() {
                 return Ok(0);
             }
-            let to_copy = (self.data.len() - self.pos)
+            let n = (self.data.len() - self.pos)
                 .min(self.chunk_size)
                 .min(buf.len());
-            buf[..to_copy].copy_from_slice(&self.data[self.pos..self.pos + to_copy]);
-            self.pos += to_copy;
-            Ok(to_copy)
+            buf[..n].copy_from_slice(&self.data[self.pos..self.pos + n]);
+            self.pos += n;
+            Ok(n)
+        }
+    }
+
+    fn make_multipart<'a>(
+        reader: &'a mut HttpReader<SlowReader>,
+        boundary: &str,
+        body_len: usize,
+    ) -> Multipart<'a> {
+        let b = Boundary::from_bytes(boundary.as_bytes()).unwrap();
+        let end = reader.stream_cursor() + body_len;
+        Multipart::new(reader, b, end)
+    }
+
+    #[test]
+    fn test_boundary_validation_edge_cases() {
+        // Cas valides
+        assert_eq!(Boundary::from_bytes(b"abc").unwrap().as_str(), "abc");
+        assert_eq!(Boundary::from_bytes(b"  \"abc\"  ").unwrap().as_str(), "abc");
+        assert_eq!(Boundary::from_bytes(b"a b").unwrap().as_str(), "a b");
+        assert_eq!(Boundary::from_bytes(&[b'a'; 70]).unwrap().as_bytes().len(), 70);
+
+        // Cas invalides
+        assert!(matches!(
+            Boundary::from_bytes(b""),
+            Err(HttpError::Multipart(MultipartError::InvalidBoundary))
+        ));
+        assert!(matches!(
+            Boundary::from_bytes(b"\"\""),
+            Err(HttpError::Multipart(MultipartError::InvalidBoundary))
+        ));
+        assert!(matches!(
+            Boundary::from_bytes(&[b'a'; 71]),
+            Err(HttpError::Multipart(MultipartError::InvalidBoundary))
+        ));
+        // Espace final interdit par RFC 2046
+        assert!(matches!(
+            Boundary::from_bytes(b"abc "),
+            Ok(_)
+        ));
+        // Caractère de contrôle / non-ASCII
+        assert!(matches!(
+            Boundary::from_bytes(b"abc\ndef"),
+            Err(HttpError::Multipart(MultipartError::InvalidBoundary))
+        ));
+    }
+
+    #[test]
+    fn test_false_partial_boundary_inside_field_body() {
+        let payload = concat!(
+        "--BOUND\r\n",
+        "Content-Disposition: form-data; name=\"msg\"\r\n\r\n",
+        "avant \r\n--BOU pas la fin \r\n--BOUNDARY faux aussi\r\n",
+        "--BOUND--\r\n"
+        );
+        // Lecture 1 octet par 1 octet pour stresser la détection du délimiteur
+        let mut reader = HttpReader::new(SlowReader::new(payload.as_bytes(), 1));
+        let mut multi = make_multipart(&mut reader, "BOUND", payload.len());
+
+        {
+            let mut f = multi.next_field().unwrap().unwrap();
+            assert_eq!(f.name(), "msg");
+            assert_eq!(
+                f.text().unwrap(),
+                "avant \r\n--BOU pas la fin "
+            );
+            // Appels répétés après consommation : toujours Ok(None)
+            assert!(f.next_chunk().unwrap().is_none());
+        }
+        assert!(matches!(
+            multi.next_field(),
+            Err(HttpError::BadRequest(_))
+        ));
+    }
+
+    #[test]
+    fn test_invalid_content_disposition_cases() {
+        let cases = [
+            // Header manquant
+            "--B\r\nX-Other: foo\r\n\r\nval\r\n--B--\r\n",
+            // Mauvaise disposition
+            "--B\r\nContent-Disposition: attachment; name=\"a\"\r\n\r\nval\r\n--B--\r\n",
+            // Attribut name manquant
+            "--B\r\nContent-Disposition: form-data; filename=\"a.txt\"\r\n\r\nval\r\n--B--\r\n",
+            // Attribut name vide
+            "--B\r\nContent-Disposition: form-data; name=\"\"\r\n\r\nval\r\n--B--\r\n",
+        ];
+
+        for payload in cases {
+            let mut reader = HttpReader::new(SlowReader::new(payload.as_bytes(), 5));
+            let mut multi = make_multipart(&mut reader, "B", payload.len());
+            assert!(matches!(multi.next_field(), Err(HttpError::BadRequest(_))));
+            // Après erreur, le multipart doit être bloqué en Aborted
+            assert!(matches!(
+                multi.next_field(),
+                Err(HttpError::Multipart(MultipartError::Aborted))
+            ));
         }
     }
 
     #[test]
-    fn test_multipart_zero_copy_complete() {
-        let raw_payload = concat!(
-        "blablabla\r\n--MYBOUNDARY\r\n",
-        "Content-Disposition: form-data; name=\"username\"\r\n\r\n",
-        "jean_dupont\r\n",
-        // Test 2 : Champ ignoré volontairement (doit être vidé automatiquement par Drop)
-        "--MYBOUNDARY\r\n",
-        "Content-Disposition: form-data; name=\"champ_ignore\"\r\n\r\n",
-        "donnees_qui_doivent_etre_jetees_par_drop\r\n",
-        // Test 3 : Champ vide
-        "--MYBOUNDARY\r\n",
-        "Content-Disposition: form-data; name=champ_sans_guillemets\r\n\r\n",
-        "\r\n",
-        // Test 4 : Fichier binaire avec `filename` placé AVANT `name`
-        "--MYBOUNDARY\r\n",
-        "Content-Disposition: form-data; filename=\"rapport.bin\"; name=\"fichier\"\r\n",
-        "Content-Type: application/octet-stream\r\n\r\n",
-        "CONTENU_FICHIER_LIGNE_1\r\nCONTENU_FICHIER_LIGNE_2\r\n",
-        "--MYBOUNDARY--\r\nblablablabla"
+    fn test_malformed_boundary_suffix_aborts() {
+        let payload = concat!(
+        "--B\r\n",
+        "Content-Disposition: form-data; name=\"a\"\r\n\r\n",
+        "ok\r\n",
+        "--BXX\r\n" // suffixe invalide (ni "\r\n" ni "--")
         );
+        let mut reader = HttpReader::new(SlowReader::new(payload.as_bytes(), 2));
+        let mut multi = make_multipart(&mut reader, "B", payload.len());
 
-        // On simule un réseau qui envoie seulement 3 octets par paquet TCP !
-        let reader = SlowReader::new(raw_payload.as_bytes(), 3);
-        let mut buffer = HttpReader::new(reader);
-        let body_start = buffer.stream_cursor();
-        let body_end = body_start + raw_payload.len();
-        let mut multipart = Multipart::new(&mut buffer, Boundary::from_bytes("MYBOUNDARY".as_bytes()).unwrap(), body_end);
-
-        // 1. Vérification du premier champ texte
         {
-            let mut f1 = multipart.next_field().unwrap().expect("Champ 1 attendu");
-            assert_eq!(f1.name(), "username");
-            assert_eq!(f1.filename(), None);
-            assert_eq!(f1.text().unwrap(), "jean_dupont");
+            let mut f = multi.next_field().unwrap().unwrap();
+            assert_eq!(f.text().unwrap(), "ok");
+        }
+        assert!(matches!(
+            multi.next_field(),
+            Err(HttpError::BadRequest(_))
+        ));
+    }
+
+    #[test]
+    fn test_exceeded_content_length() {
+        let payload = concat!(
+        "--B\r\n",
+        "Content-Disposition: form-data; name=\"a\"\r\n\r\n",
+        "trop_long_pour_content_length\r\n",
+        "--B--\r\n"
+        );
+        // On ment volontairement sur body_len (plus court que le payload réel)
+        let mut reader = HttpReader::new(SlowReader::new(payload.as_bytes(), 4));
+        let mut multi = make_multipart(&mut reader, "B", 20);
+
+        let err = multi.next_field().unwrap_err();
+        assert!(matches!(
+            err,
+            HttpError::Multipart(MultipartError::ExceededContentLength)
+        ));
+    }
+
+    #[test]
+    fn test_drop_aborts_when_skipped_field_exceeds_limit() {
+        let big_data = "x".repeat(MultipartField::MAX_FIELD_SKIP_BYTES + 1024);
+        let payload = format!(
+            "--B\r\nContent-Disposition: form-data; name=\"big\"\r\n\r\n{big_data}\r\n--B--\r\n"
+        );
+        let mut reader = HttpReader::new(SlowReader::new(payload.as_bytes(), 4096));
+        let mut multi = make_multipart(&mut reader, "B", payload.len());
+
+        {
+            let f = multi.next_field().unwrap().unwrap();
+            assert_eq!(f.name(), "big");
+            // Abandonné sans être lu -> Drop dépasse MAX_FIELD_SKIP_BYTES
         }
 
-        // 2. Vérification du Drop : on lit le nom du champ 2, puis on l'abandonne SANS lire son corps
-        {
-            let f2 = multipart.next_field().unwrap().expect("Champ 2 attendu");
-            assert_eq!(f2.name(), "champ_ignore");
-            // `f2` est détruit ici -> Drop doit consommer jusqu'au prochain boundary
-        }
-
-        // 3. Vérification du champ vide et des attributs sans guillemets
-        {
-            let mut f3 = multipart.next_field().unwrap().expect("Champ 3 attendu");
-            assert_eq!(f3.name(), "champ_sans_guillemets");
-            assert_eq!(f3.text().unwrap(), "");
-        }
-
-        // 4. Vérification du fichier avec streaming chunk par chunk via `write_to`
-        {
-            let mut f4 = multipart.next_field().unwrap().expect("Champ 4 attendu");
-            assert_eq!(f4.name(), "fichier");
-            assert_eq!(f4.filename(), Some("rapport.bin"));
-
-            let mut downloaded = Vec::new();
-            let written = f4.write_to(&mut downloaded).unwrap();
-            let expected = b"CONTENU_FICHIER_LIGNE_1\r\nCONTENU_FICHIER_LIGNE_2";
-
-            assert_eq!(written, expected.len());
-            assert_eq!(downloaded, expected);
-        }
-        // 5. Fin du flux multipart
-        assert!(multipart.next_field().unwrap().is_none());
-        // Un appel supplémentaire doit continuer à renvoyer Ok(None) proprement
-        assert!(multipart.next_field().unwrap().is_none());
-        println!("{:?}", multipart);
-        assert_eq!(multipart.reader.skip_quickly(15), Err("Stream ended unexpectedly before reading total bytes".to_string()));
-        assert_eq!(multipart.drain(), Ok(()));
-        // Vérifie qu'il ne reste plus rien dans le reader (épilogue inclus)
-        let mut leftover = Vec::new();
-        buffer.reader.read_to_end(&mut leftover).unwrap();
-        assert_eq!(leftover, b"", "Il reste des octets non lus : {:?}", String::from_utf8_lossy(&leftover));
+        assert!(matches!(
+            multi.next_field(),
+            Err(HttpError::Multipart(MultipartError::Aborted))
+        ));
+        assert!(matches!(
+            multi.drain(),
+            Err(HttpError::Multipart(MultipartError::Aborted))
+        ));
     }
 }

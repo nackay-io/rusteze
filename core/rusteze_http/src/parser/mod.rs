@@ -1,18 +1,15 @@
 pub mod request_line;
-pub mod headers;
 pub mod body;
+pub mod headers;
+pub mod error;
 
 pub struct HttpTokens;
-
 impl HttpTokens {
+    // Fins de ligne et séparation en-têtes / body
     pub const CRLF: &[u8] = b"\r\n";
-    pub const CRLF_STR: &str = "\r\n";
-    pub const DOUBLE_CRLF: &[u8] = b"\r\n\r\n";
-    pub const BOUNDARY_PREFIX: &[u8] = b"--";
-    const MARKER_PREFIX: &[u8; 4] = b"\r\n--";
-    pub const BOUNDARY_PARAM: &[u8] = b"boundary=";
-    pub const HEADER_SEPARATOR: &[u8] = b": ";
-    pub const PARAM_SEP: u8 = b';';
+    pub const HEADER_END: &[u8] = b"\r\n\r\n"; // Plus parlant que DOUBLE_CRLF
 
-    pub const DOUBLE_QUOTE: u8 = b'"';
+    // Spécifiques au format Multipart (RFC 2046)
+    pub const BOUNDARY_PREFIX: &[u8] = b"--";
+    pub const MULTIPART_MARKER_PREFIX: &[u8] = b"\r\n--"; // Au lieu de MARKER_PREFIX
 }

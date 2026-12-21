@@ -9,15 +9,16 @@ use std::str::FromStr;
 pub use utils::buffer::{HttpReader, FrozenBuf, HttpRead};
 pub use request::{Method, Request};
 pub use parser::request_line::RequestLine;
-pub use parser::headers::Headers;
-pub use parser::body::Body;
+pub use parser::headers::{Headers, HeaderName};
+pub use parser::body::{Body, BodyReader};
 pub use uri::fmt::part::{Path, Segments};
 pub use uri::fmt::from_param::FromParam;
 pub use response::{respond_html, Response};
 pub use uri::fmt::percent_encoding::{UriCodecExt, UriDecodeError};
 pub use utils::reader::DynBuf;
-use crate::parser::body::Boundary;
-use crate::parser::HttpTokens;
+use crate::parser::body::{Boundary};
+use crate::parser::error::HttpError;
+use crate::parser::headers::HeaderValue;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HttpVersion {
@@ -117,40 +118,44 @@ impl ContentType {
         }
     }
 
-    fn multipart(bytes: &[u8]) -> Result<Self, String> {
-        let pos = bytes
-            .windows(HttpTokens::BOUNDARY_PARAM.len())
-            .position(|w| w.eq_ignore_ascii_case(HttpTokens::BOUNDARY_PARAM))
-            .ok_or_else(|| "Missing boundary in multipart Content-Type".to_string())?;
+    fn from_header(header: HeaderValue) -> Result<ContentType, HttpError> {
+        let mime = header.value();
+        if mime.eq_ignore_ascii_case("text/html") {
+            Ok(Self::TextHtml)
+        } else if mime.eq_ignore_ascii_case("text/css") {
+            Ok(Self::TextCss)
+        } else if mime.eq_ignore_ascii_case("application/json") {
+            Ok(Self::ApplicationJson)
+        } else if mime.eq_ignore_ascii_case("application/javascript") {
+            Ok(Self::ApplicationJavascript)
+        } else if mime.eq_ignore_ascii_case("image/png") {
+            Ok(Self::ImagePng)
+        } else if mime.eq_ignore_ascii_case("image/jpeg") {
+            Ok(Self::ImageJpeg)
+        } else if mime.eq_ignore_ascii_case("image/svg+xml") {
+            Ok(Self::ImageSvg)
+        } else if mime.eq_ignore_ascii_case("text/plain") {
+            Ok(Self::TextPlain)
+        } else if mime.eq_ignore_ascii_case("application/x-www-form-urlencoded") {
+            Ok(Self::ApplicationXWwwFormUrlEncoded)
+        } else if mime.eq_ignore_ascii_case("multipart/form-data") {
+            Self::multipart(header)
+        } else {
+            Ok(Self::default())
+        }
+    }
 
-        let tail = &bytes[std::cmp::min(pos + HttpTokens::BOUNDARY_PARAM.len(), bytes.len())..];
-        let raw_boundary = match tail.iter().position(|&b| b == HttpTokens::PARAM_SEP) {
-            Some(semi) => &tail[.. semi],
-            None => &tail,
-        };
-
-        let boundary = Boundary::from_bytes(raw_boundary)?;
-        Ok(Self::MultipartFormData(boundary))
+    fn multipart(raw: HeaderValue) -> Result<ContentType, HttpError> {
+        let boundary = raw.param(Boundary::BOUNDARY_PARAM).ok_or_else(|| HttpError::BadRequest("Missing boundary parameters"))?;
+        Ok(Self::MultipartFormData(Boundary::from_bytes(boundary.as_bytes())?))
     }
 }
 
 impl FromStr for ContentType {
-    type Err = String;
+    type Err = HttpError;
 
     fn from_str(raw: &str) -> Result<Self, Self::Err> {
-        match raw {
-            v if v.contains("text/html") => Ok(Self::TextHtml),
-            v if v.contains("text/css") => Ok(Self::TextCss),
-            v if v.contains("application/json") => Ok(Self::ApplicationJson),
-            v if v.contains("application/javascript") => Ok(Self::ApplicationJavascript),
-            v if v.contains("image/png") => Ok(Self::ImagePng),
-            v if v.contains("image/jpeg") => Ok(Self::ImageJpeg),
-            v if v.contains("image/svg+xml") => Ok(Self::ImageSvg),
-            v if v.contains("text/plain") => Ok(Self::TextPlain),
-            v if v.contains("application/x-www-form-urlencoded") => Ok(Self::ApplicationXWwwFormUrlEncoded),
-            v if v.contains("multipart/form-data") => Self::multipart(v.as_bytes()),
-            _ => Ok(Self::ApplicationOctetStream),
-        }
+        ContentType::from_header(HeaderValue::new(raw))
     }
 }
 
