@@ -38,7 +38,7 @@ impl Part for HeadLine {
 
 #[derive(Debug)]
 pub struct Segments<'a, P: Part> {
-    pub raw: &'a str,
+    raw: &'a str,
     _marker: PhantomData<P>,
 }
 
@@ -47,7 +47,17 @@ impl<'a, P: Part> Segments<'a, P> {
         self.raw.split(P::DELIMITER).filter(|s| !s.is_empty())
     }
 
-    pub fn new(raw: &'a str) -> Self {
+    pub fn rest_from(&self, seg: &'a str) -> &'a str {
+        // Safe while 'seg' provide from 'self'
+        let offset = seg.as_ptr() as usize - self.raw.as_ptr() as usize;
+        &self.raw[offset..]
+    }
+
+    pub fn as_str(&self) -> &str {
+        self.raw
+    }
+
+    pub const fn new(raw: &'a str) -> Self {
         Self {
             raw,
             _marker: PhantomData,

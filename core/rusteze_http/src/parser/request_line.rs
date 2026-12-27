@@ -1,8 +1,9 @@
 use std::io::Read;
 use crate::uri::fmt::part::HeadLine;
-use crate::{HttpReader, HttpVersion, Method, Segments};
+use crate::{HttpReader, HttpVersion, Segments};
 use crate::parser::error::HttpError;
 use crate::uri::origin::Origin;
+use crate::method::Method;
 
 #[derive(Debug)]
 pub struct RequestLine<'a> {

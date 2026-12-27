@@ -1,59 +1,60 @@
-use std::collections::HashMap;
-use std::io::BufRead;
-use rusteze_http::{Segments, Path};
+use rusteze_http::{Method, Path, PathParams, Request, RequestParts, Segments};
+use crate::{router, Router};
+use crate::router::Route;
 
-pub struct RouteMatch {
-    pub matches: bool,
-    pub params: Vec<(String, String)>,
+pub enum RouteMatch<'a> {
+    Match(&'a Route),
+    Option(Vec<Method>),
+    MethodNotAllowed,
+    NotFound
 }
 
-impl <'a> RouteMatch {
-    pub fn match_route(pattern: &'a str, path: &'a Segments<'a, Path>) -> RouteMatch {
-        let mut params = Vec::new();
+impl<'a> RouteMatch<'a> {
+    pub fn build(router: &'a Router, parts: & RequestParts) -> RouteMatch<'a> {
 
-        let pattern_segments: Vec<&str> = pattern.split("/").filter(|s| !s.is_empty()).collect();
-        let path_segments: Vec<&'a str> = path.iter().collect();
-
-        if pattern_segments.len() != path_segments.len() {
-            return RouteMatch { matches: false, params: Vec::new() };
+        if let Some(find) = RouteMatch::match_route(router, parts) {
+            return find;
         }
 
-        for (pat, segment) in pattern_segments.iter().zip(path_segments.iter()) {
-            if let Some(param_name) = pat.strip_prefix(':') {
-                params.push((param_name.to_string(), segment.to_string()));
-            } else if pat != segment {
-                return RouteMatch { matches: false, params: Vec::new() };
+        if parts.method() == Method::Options {
+            return RouteMatch::Option(router.allowed_methods_for(parts.path()))
+        }
+
+        match router.exist_route_with_path(parts.path()) {
+            true => RouteMatch::MethodNotAllowed,
+            false => RouteMatch::NotFound
+        }
+    }
+
+    fn match_route(router: &'a Router, parts: &'_ RequestParts) -> Option<RouteMatch<'a>> {
+        if let Some(route) = router.iter().find(|r| RouteMatch::methods(r.method(), &parts.method()) && RouteMatch::path(r.pattern().iter(), parts.path().iter())) {
+            return Some(RouteMatch::Match(route))
+        }
+        None
+    }
+
+    fn methods(offer: &Method, want: &Method) -> bool {
+        offer.matches(*want)
+    }
+
+    pub fn path(
+        mut pattern: impl Iterator<Item=&'static str>,
+        mut path: impl Iterator<Item=&'a str>
+    ) -> bool {
+        loop {
+            match (pattern.next(), path.next()) {
+                (Some(pat), Some(seg)) => {
+                    if pat.starts_with(PathParams::REST_SEG_PREFIX) {
+                        return true
+                    } else if pat.starts_with(PathParams::ONE_SEG_PREFIX) || pat == seg {
+                        continue
+                    } else {
+                        return false
+                    }
+                }
+                (None, None) => return true,
+                _ => return false
             }
         }
-
-        RouteMatch { matches: true, params }
     }
 }
-
-/*pub struct RouteMatch {
-    pub matches: bool,
-    pub params: HashMap<String, String>,
-}
-
-impl RouteMatch {
-    pub fn match_route(pattern: &str, path: &Segments<Path>) -> RouteMatch {
-        let mut params = HashMap::new();
-
-        let pattern_segments: Vec<&str> = pattern.split('/').filter(|s| !s.is_empty()).collect();
-        let path_segments: Vec<&str> = path.iter().collect();
-
-        if pattern_segments.len() != path_segments.len() {
-            return RouteMatch { matches: false, params };
-        }
-
-        for (pat, segment) in pattern_segments.iter().zip(path_segments.iter()) {
-            if let Some(param_name) = pat.strip_prefix(':') {
-                params.insert(param_name.to_string(), segment.to_string());
-            } else if pat != segment {
-                return RouteMatch { matches: false, params: HashMap::new() };
-            }
-        }
-
-        RouteMatch { matches: true, params }
-    }
-}*/

@@ -2,8 +2,8 @@ use std::borrow::Cow;
 use std::convert::TryFrom;
 
 use crate::uri::fmt::part::{Part, Path, Query, Segments};
-use crate::uri::fmt::params::QueryParams;
-use crate::UriDecodeError;
+use crate::uri::params::QueryParams;
+use crate::{PathParams, UriDecodeError};
 
 #[derive(Debug)]
 pub struct Origin<'a> {
@@ -18,11 +18,12 @@ impl Part for Origin<'_> {
 
 impl<'a> Origin<'a> {
 
-    pub fn query_params(&'a self) -> Result<QueryParams<'a>, UriDecodeError> {
-        match self.query_segments() {
-            Some(segments) => QueryParams::try_from(segments),
-            None => Ok(QueryParams::new()),
-        }
+    pub fn query_params(&'a self) -> Option<QueryParams<'a>> {
+        self.query_segments().map(QueryParams::build)
+    }
+
+    pub fn path_params<'p>(&'a self, pattern: &'p Segments<Path>) -> PathParams<'p, 'a> {
+        PathParams::build(pattern, &self.path)
     }
 
     fn query_segments(&'a self) -> Option<Segments<'a, Query>> {

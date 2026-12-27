@@ -31,41 +31,41 @@ pub trait BodyReader {
 }
 
 #[derive(Debug)]
-pub enum Body<'a> {
+pub enum RequestBody<'a> {
     Multipart(Multipart<'a>),
     Bytes(BodyBytes<'a>),
     Stream(BodyStream<'a>),
     Empty,
 }
 
-impl<'a> Body<'a> {
+impl<'a> RequestBody<'a> {
     pub fn parse<R: Read>(buffer: &'a mut HttpReader<R>, length: usize, content: ContentType) -> Result<Self, HttpError> {
         if length == 0 {
-            return Ok(Body::Empty)
+            return Ok(RequestBody::Empty)
         }
         let body_start = buffer.stream_cursor();
         let body_end = body_start + length;
         match content {
             ContentType::MultipartFormData(boundary) => {
-                Ok(Body::Multipart(Multipart::new(buffer, boundary, body_end)))
+                Ok(RequestBody::Multipart(Multipart::new(buffer, boundary, body_end)))
             }
             _ => {
                 let end = match buffer.fill_exact(length) {
                     Ok(end) => end,
                     Err(HttpError::PayloadTooLarge) => {
-                        return Ok(Body::Stream(BodyStream::new(buffer, body_end)));
+                        return Ok(RequestBody::Stream(BodyStream::new(buffer, body_end)));
                     }
                     Err(e) => return Err(e),
                 };
-                Ok(Body::Bytes(BodyBytes::new(buffer.buf_mut().take_bytes(end)?)))
+                Ok(RequestBody::Bytes(BodyBytes::new(buffer.buf_mut().take_bytes(end)?)))
             }
         }
     }
 
     pub fn as_reader(&mut self) -> Option<&mut dyn BodyReader> {
         match self {
-            Body::Bytes(b) => Some(b),
-            Body::Stream(s) => Some(s),
+            RequestBody::Bytes(b) => Some(b),
+            RequestBody::Stream(s) => Some(s),
             _ => None,
         }
     }

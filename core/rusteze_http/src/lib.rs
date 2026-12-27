@@ -1,23 +1,30 @@
+extern crate core;
+
 mod request;
 mod response;
 mod utils;
 mod uri;
 mod parser;
+mod resp;
+mod method;
 
+use std::ffi::OsStr;
 use std::str::FromStr;
 
 pub use utils::buffer::{HttpReader, FrozenBuf, HttpRead};
-pub use request::{Method, Request};
+pub use request::{Request, RequestParts};
 pub use parser::request_line::RequestLine;
 pub use parser::headers::{Headers, HeaderName};
-pub use parser::body::{Body, BodyReader};
+pub use parser::body::{RequestBody, BodyReader};
+pub use parser::error::HttpError;
 pub use uri::fmt::part::{Path, Segments};
 pub use uri::fmt::from_param::FromParam;
-pub use response::{respond_html, Response};
+pub use response::{Response};
 pub use uri::fmt::percent_encoding::{UriCodecExt, UriDecodeError};
 pub use utils::reader::DynBuf;
+pub use method::Method;
+pub use uri::params::{PathParams, QueryParams, UriParams};
 use crate::parser::body::{Boundary};
-use crate::parser::error::HttpError;
 use crate::parser::headers::HeaderValue;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,18 +110,31 @@ impl ContentType {
         })
     }
 
-    pub fn from_extension(ext: &str) -> Self {
-        match ext.to_lowercase().as_str() {
-            "html" | "htm" => Self::TextHtml,
-            "css" => Self::TextCss,
-            "js" => Self::ApplicationJavascript,
-            "json" => Self::ApplicationJson,
-            "png" => Self::ImagePng,
-            "jpg" | "jpeg" => Self::ImageJpeg,
-            "gif" => Self::ImageGif,
-            "svg" => Self::ImageSvg,
-            "txt" => Self::TextPlain,
-            _ => Self::ApplicationOctetStream,
+    pub fn from_extension(ext: Option<&OsStr>) -> Self {
+        let Some(ext) = ext.and_then(|s| s.to_str()) else {
+            return Self::ApplicationOctetStream;
+        };
+
+        if ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm") {
+            Self::TextHtml
+        } else if ext.eq_ignore_ascii_case("css") {
+            Self::TextCss
+        } else if ext.eq_ignore_ascii_case("js") {
+            Self::ApplicationJavascript
+        } else if ext.eq_ignore_ascii_case("json") {
+            Self::ApplicationJson
+        } else if ext.eq_ignore_ascii_case("png") {
+            Self::ImagePng
+        } else if ext.eq_ignore_ascii_case("jpg") || ext.eq_ignore_ascii_case("jpeg") {
+            Self::ImageJpeg
+        } else if ext.eq_ignore_ascii_case("gif") {
+            Self::ImageGif
+        } else if ext.eq_ignore_ascii_case("svg") {
+            Self::ImageSvg
+        } else if ext.eq_ignore_ascii_case("txt") {
+            Self::TextPlain
+        } else {
+            Self::ApplicationOctetStream
         }
     }
 

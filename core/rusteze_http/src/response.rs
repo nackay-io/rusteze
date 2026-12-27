@@ -1,7 +1,7 @@
 use std::net::TcpStream;
 use std::io::{Write, Read};
 use std::fs::File;
-
+use std::path::Path;
 use crate::{ContentType, StatusCode};
 pub enum HttpBody {
     Empty,
@@ -30,21 +30,30 @@ impl Response {
         }
     }
 
+    pub fn error(status_code: StatusCode) -> Self {
+        Self::html(status_code, status_code.as_str().to_string())
+    }
+
     /// Raccourci pour renvoyer un fichier statique (très performant !)
-    pub fn file(status: StatusCode, content_type: ContentType, file: File) -> Result<Self, String> {
+    pub fn file(status: StatusCode, path: &Path) -> Self {
         let mut headers = std::collections::HashMap::new();
+        let Ok(file) = File::open(path) else {
+            return Response::error(StatusCode::NotFound);
+        };
 
         // On récupère la taille du fichier sur le disque pour le Content-Length
         if let Ok(metadata) = file.metadata() {
             headers.insert("Content-Length".to_string(), metadata.len().to_string());
         }
 
-        Ok(Self {
+        let content_type = ContentType::from_extension(path.extension());
+
+        Self {
             status,
             content_type,
             headers,
             body: HttpBody::File(file),
-        })
+        }
     }
 
     pub fn send<W: Write>(self, stream: &mut W, keep_alive: bool) -> std::io::Result<()> {
@@ -88,12 +97,6 @@ impl Response {
         stream.flush()?;
         Ok(())
     }
-}
-
-pub fn respond_html(mut stream: TcpStream, body: &str) {
-    let response = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n{}",
-        body
-    );
-    stream.write(response.as_bytes()).unwrap();
+    
+    
 }

@@ -1,12 +1,12 @@
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::time::Duration;
-use rusteze_http::{FrozenBuf, HttpReader, Request, HttpRead};
+use rusteze_http::{FrozenBuf, HttpReader, Request, HttpRead, Response};
 use crate::Router;
 use crate::server::client::Client;
+use crate::server::error::ServerError;
 
-// Revoir le temps à la baisse
-const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
+const DEFAULT_TIMEOUT: Duration = Duration::from_secs(4);
 
 pub struct Connection<S: Read + Write> {
     client: Client,
@@ -15,14 +15,14 @@ pub struct Connection<S: Read + Write> {
 }
 
 impl Connection<TcpStream> {
-    fn configure_socket(stream: &TcpStream) -> Result<(), String> {
-        stream.set_nodelay(true).map_err(|e| e.to_string())?;
-        stream.set_read_timeout(Some(DEFAULT_TIMEOUT)).map_err(|e| e.to_string())?;
-        stream.set_write_timeout(Some(DEFAULT_TIMEOUT)).map_err(|e| e.to_string())?;
+    fn configure_socket(stream: &TcpStream) -> Result<(), ServerError> {
+        stream.set_nodelay(true)?;
+        stream.set_read_timeout(Some(DEFAULT_TIMEOUT))?;
+        stream.set_write_timeout(Some(DEFAULT_TIMEOUT))?;
         Ok(())
     }
 
-    pub fn new(stream: TcpStream) -> Result<Self, String> {
+    pub fn new(stream: TcpStream) -> Result<Self, ServerError> {
         Self::configure_socket(&stream)?;
         let client = Client::from_stream(&stream)?;
 
@@ -35,25 +35,25 @@ impl Connection<TcpStream> {
 }
 
 impl<S: Read + Write> Connection<S> {
-    pub fn handle_client(&mut self, router: &Router) -> Result<(), String> {
+    pub fn handle_client(&mut self, router: &Router) -> Result<(), ServerError> {
         loop {
             let mut request = match self.handle_next_request() {
                 Ok(req) => req,
-                Err(e) if e == "Connection closed" => return Ok(()),
+                Err(ServerError::ConnectionClosed) => break,
+                Err(ServerError::Http(e)) => {
+                    Response::error(e.status_code()).send(self.reader.get_mut(), false)?;
+                    break;
+                }
                 Err(e) => {
-                    // TODO renvoyer une réponse si ce n'est pas une erreur réseau
                     return Err(e);
                 }
             };
 
-            let response = router.handle_request(&mut request);
+            let response = router.catch(&mut request);
 
-            let keep_alive = request.should_keep_alive() && request.body.drain().is_ok();
+            let keep_alive = request.should_keep_alive() && request.drain().is_ok();
 
-            if let Err(e) = response.send(self.reader.get_mut(), keep_alive) {
-                eprintln!("Failed to send response: {}", e);
-                break;
-            }
+            response.send(self.reader.get_mut(), keep_alive)?;
 
             if !keep_alive {
                 break;
@@ -62,12 +62,12 @@ impl<S: Read + Write> Connection<S> {
         Ok(())
     }
 
-    pub fn handle_next_request(&mut self) -> Result<Request<'_>, String> {
+    pub fn handle_next_request(&mut self) -> Result<Request<'_>, ServerError> {
         self.reader.buf_mut().consume();
-        if !self.reader.ensure_has_data().map_err(|_| "Erreur lors de la lecture")? {
-            return Err("Connection closed".to_string())
+        if !self.reader.ensure_has_data()? {
+            return Err(ServerError::ConnectionClosed)
         }
 
-        Ok(Request::parse(&mut self.reader, &mut self.frozen_buf).map_err(|_| "Erreur durant le parsing de la request")?)
+        Ok(Request::parse(&mut self.reader, &mut self.frozen_buf)?)
     }
 }
