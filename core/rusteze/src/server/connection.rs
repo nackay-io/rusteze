@@ -49,9 +49,12 @@ impl<S: Read + Write> Connection<S> {
                 }
             };
 
-            let response = router.catch(&mut request);
+            let response = router.catch(&mut request)
+                .version(request.version());
 
-            let keep_alive = request.should_keep_alive() && request.drain().is_ok();
+            let keep_alive = request.should_keep_alive()
+                && request.drain().is_ok()
+                && response.should_keep_alive();
 
             self.send_response(response, keep_alive)?;
 
@@ -72,7 +75,7 @@ impl<S: Read + Write> Connection<S> {
     }
 
     fn send_response(&mut self, response: Response, keep_alive: bool) -> std::io::Result<()> {
-        // response.set_keep_alive(..)
-        response.send(self.reader.get_mut(), keep_alive)
+        response.keep_alive(keep_alive)
+            .write_to(self.reader.get_mut())
     }
 }

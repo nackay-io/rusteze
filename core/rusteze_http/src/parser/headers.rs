@@ -35,6 +35,20 @@ impl<'a> Headers<'a> {
         Segments::<HeaderLine>::new(self.raw).get(key).map(|v| HeaderValue::new(v))
     }
 
+    pub fn get_all<'k>(&self, key: &'k str) -> impl Iterator<Item = &'a str> + 'k
+    where
+        'a: 'k,
+    {
+        self.raw.lines().filter_map(move |line| {
+            let (k, v) = line.split_once(':')?;
+            if k.trim().eq_ignore_ascii_case(key) {
+                Some(v.trim())
+            } else {
+                None
+            }
+        })
+    }
+
     pub fn content_type(&self) -> Option<Result<ContentType, HttpError>> {
         match self.get(HeaderName::CONTENT_TYPE) {
             Some(content_type) => Some(content_type.parse::<ContentType>()),

@@ -4,7 +4,7 @@ use rusteze_http::{Request, Response, StatusCode};
 
 #[macro_export]
 macro_rules! respond_error {
-    // Cas 1 : (status, req: <expr>, msg: <expr>) -> tout est fourni
+    // (status, req: <expr>, msg: <expr>)
     ($status:expr, req: $req:expr, msg: $msg:expr $(,)?) => {
         $crate::Fallback::catch($status, $crate::ErrorContext {
             request: Some($req),
@@ -12,7 +12,7 @@ macro_rules! respond_error {
         })
     };
 
-    // Cas 2 : (status, req: <expr>) -> requête fournie, sans message
+    // (status, req: <expr>)
     ($status:expr, req: $req:expr $(,)?) => {
         $crate::Fallback::catch($status, &$crate::ErrorContext {
             request: Some($req),
@@ -20,7 +20,7 @@ macro_rules! respond_error {
         })
     };
 
-    // Cas 3 : (status, msg: <expr>) -> message fourni, sans requête
+    // (status, msg: <expr>)
     ($status:expr, msg: $msg:expr $(,)?) => {
         $crate::Fallback::catch($status, &$crate::ErrorContext {
             request: None,
@@ -28,7 +28,7 @@ macro_rules! respond_error {
         })
     };
 
-    // Cas 4 : (status) -> juste le code d'erreur
+    // (status)
     ($status:expr $(,)?) => {
         $crate::Fallback::catch($status, &$crate::ErrorContext {
             request: None,

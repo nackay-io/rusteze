@@ -5,7 +5,6 @@ mod response;
 mod utils;
 mod uri;
 mod parser;
-mod resp;
 mod method;
 
 use std::ffi::OsStr;
@@ -19,7 +18,7 @@ pub use parser::body::{RequestBody, BodyReader};
 pub use parser::error::HttpError;
 pub use uri::fmt::part::{Path, Segments};
 pub use uri::fmt::from_param::FromParam;
-pub use response::{Response};
+pub use response::{Response, IntoResponse};
 pub use uri::fmt::percent_encoding::{UriCodecExt, UriDecodeError};
 pub use utils::reader::DynBuf;
 pub use method::Method;
@@ -44,6 +43,31 @@ impl HttpVersion {
             Self::Http1_1 => "HTTP/1.1",
             Self::Http2 => "HTTP/2",
             Self::Http3 => "HTTP/3",
+        }
+    }
+
+    pub fn should_keep_alive<'a>(&self, connection_headers: impl IntoIterator<Item = &'a str>, ) -> bool {
+        let mut has_keep_alive = false;
+
+        for value in connection_headers {
+            for token in value.split(',').map(str::trim) {
+                if token.eq_ignore_ascii_case("close") {
+                    return false;
+                }
+                if token.eq_ignore_ascii_case("keep-alive") {
+                    has_keep_alive = true;
+                }
+            }
+        }
+
+        if has_keep_alive {
+            return true;
+        }
+
+        match self {
+            HttpVersion::Http1_1 => true,
+            HttpVersion::Http1_0 => false,
+            _ => false,
         }
     }
 }
@@ -408,5 +432,17 @@ impl StatusCode {
     
     pub fn as_u16(self) -> u16 {
         self as u16
+    }
+
+    pub fn allows_keep_alive(self) -> bool {
+        !matches!(
+            self,
+            StatusCode::BadRequest
+                | StatusCode::RequestTimeout
+                | StatusCode::PayloadTooLarge
+                | StatusCode::UriTooLong
+                | StatusCode::RequestHeaderFieldsTooLarge
+                | StatusCode::HttpVersionNotSupported
+        )
     }
 }

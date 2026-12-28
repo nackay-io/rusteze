@@ -1,7 +1,7 @@
 use std::fmt::Display;
 use std::fs::copy;
 use std::slice::Iter;
-use rusteze_http::{Request, Response, Method, StatusCode, Segments, Path, PathParams, RequestParts, RequestBody};
+use rusteze_http::{Request, Response, Method, StatusCode, Segments, Path, PathParams, RequestParts, RequestBody, IntoResponse};
 use linkme::distributed_slice;
 use crate::respond_error;
 use crate::route::matcher::RouteMatch;
@@ -59,18 +59,19 @@ impl Router {
         }
     }
 
-    pub fn add_route<H>(
+    pub fn add_route<H, R>(
         &mut self,
         method: Method,
         path: &'static Segments<'static, Path>,
         handler: H,
     ) where
-        H: Fn(&mut Request) -> Response + Send + Sync + 'static,
+        H: Fn(&mut Request) -> R + Send + Sync + 'static,
+        R: IntoResponse,
     {
         self.routes.push(Route {
             method,
             pattern: path,
-            handler: Handler::Dynamic(Box::new(handler)),
+            handler: Handler::Dynamic(Box::new(move |req| handler(req).into_response())),
         });
     }
 

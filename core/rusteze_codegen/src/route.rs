@@ -116,7 +116,9 @@ pub fn generate_route_attribut(
             fn #wrapper_name(request: &mut rusteze::Request) -> rusteze::Response {
                 let path_params = rusteze::PathParams::build(&PATTERN, request.path());
                 #( #extractions )*
-                #original_name(request, #( #arg_names ),*)
+                rusteze::IntoResponse::into_response(
+                    #original_name(request, #( #arg_names ),*)
+                )
             }
 
             #[rusteze::linkme::distributed_slice(rusteze::PLUGGED_ROUTES)]

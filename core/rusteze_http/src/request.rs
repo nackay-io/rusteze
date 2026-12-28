@@ -1,7 +1,7 @@
 use std::io::Read;
 use std::ops::Deref;
 
-use crate::{FrozenBuf, HttpReader, HttpVersion, Path, Segments, HttpRead};
+use crate::{FrozenBuf, HttpReader, HttpVersion, Path, Segments, HttpRead, HeaderName};
 use crate::parser::body::RequestBody;
 use crate::parser::error::HttpError;
 use crate::parser::HttpTokens;
@@ -45,27 +45,7 @@ impl<'r> RequestParts<'r> {
     }
 
     pub fn should_keep_alive(&self) -> bool {
-        let connection_header = self.headers.get("connection");
-
-        match self.request_line.http_version {
-            HttpVersion::Http1_1 => {
-                match connection_header {
-                    Some(val) => !val
-                        .split(',')
-                        .any(|token| token.trim().eq_ignore_ascii_case("close")),
-                    None => true,
-                }
-            }
-            HttpVersion::Http1_0 => {
-                match connection_header {
-                    Some(val) => val
-                        .split(',')
-                        .any(|token| token.trim().eq_ignore_ascii_case("keep-alive")),
-                    None => false,
-                }
-            }
-            _ => false,
-        }
+        self.version().should_keep_alive(self.headers.get_all(HeaderName::CONNECTION))
     }
 
     fn parse<R: Read>(sliding_buf: &mut HttpReader<R>, frozen_buf: &'r mut FrozenBuf) -> Result<RequestParts<'r>, HttpError> {

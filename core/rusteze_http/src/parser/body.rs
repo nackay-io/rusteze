@@ -7,9 +7,6 @@ use crate::parser::headers::{HeaderName, Headers};
 use crate::utils::buffer::HttpRead;
 use crate::parser::HttpTokens;
 
-const MAX_BOUNDARY_LEN: usize = 70;
-const MAX_MARKER_LEN: usize = HttpTokens::MULTIPART_MARKER_PREFIX.len() + MAX_BOUNDARY_LEN + HttpTokens::CRLF.len();
-
 pub trait BodyReader {
     fn next_chunk(&mut self) -> Result<Option<&[u8]>, HttpError>;
     fn write_to(&mut self, output: &mut dyn Write) -> Result<usize, HttpError> {
@@ -138,14 +135,16 @@ impl<'a> BodyReader for BodyStream<'a> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Boundary {
-    buf: [u8; MAX_MARKER_LEN],
+    buf: [u8; Self::MAX_MARKER_LEN],
     len: u8,
 }
 
 impl Boundary {
     pub const BOUNDARY_PARAM: &'static str = "boundary";
+    const MAX_BOUNDARY_LEN: usize = 70;
+    const MAX_MARKER_LEN: usize = HttpTokens::MULTIPART_MARKER_PREFIX.len() + Self::MAX_BOUNDARY_LEN + HttpTokens::CRLF.len();
 
-    fn new(buf: [u8; MAX_MARKER_LEN], len: u8) -> Self{
+    fn new(buf: [u8; Self::MAX_MARKER_LEN], len: u8) -> Self{
         Self {
             buf,
             len,
@@ -158,7 +157,7 @@ impl Boundary {
         Boundary::check_len(unquoted)?;
         Boundary::check_chars(unquoted)?;
 
-        let mut buf = [0u8; MAX_MARKER_LEN];
+        let mut buf = [0u8; Self::MAX_MARKER_LEN];
         let total_len = Boundary::format(&mut buf, unquoted);
 
         Ok(Boundary::new(buf, total_len as u8))
@@ -171,7 +170,7 @@ impl Boundary {
         }
     }
 
-    fn format(buf: &mut [u8; MAX_MARKER_LEN], boundary: &[u8]) ->  usize {
+    fn format(buf: &mut [u8; Self::MAX_MARKER_LEN], boundary: &[u8]) ->  usize {
         let boundary_end = HttpTokens::MULTIPART_MARKER_PREFIX.len() + boundary.len();
         let total_len = boundary_end + HttpTokens::CRLF.len();
         buf[..HttpTokens::MULTIPART_MARKER_PREFIX.len()].copy_from_slice(HttpTokens::MULTIPART_MARKER_PREFIX);
@@ -181,7 +180,7 @@ impl Boundary {
     }
 
     fn check_len(buf: &[u8]) -> Result<(), MultipartError> {
-        if buf.is_empty() || buf.len() > MAX_BOUNDARY_LEN {
+        if buf.is_empty() || buf.len() > Self::MAX_BOUNDARY_LEN {
             return Err(MultipartError::InvalidBoundary("boundary too long"));
         }
         Ok(())
