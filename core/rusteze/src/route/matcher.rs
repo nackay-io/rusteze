@@ -1,6 +1,6 @@
-use rusteze_http::{Method, Path, PathParams, Request, RequestParts, Segments};
-use crate::{router, Router};
-use crate::router::Route;
+use rusteze_http::{Method, PathParams, RequestParts};
+use crate::Router;
+use crate::route::router::Route;
 
 pub enum RouteMatch<'a> {
     Match(&'a Route),

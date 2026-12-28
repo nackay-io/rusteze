@@ -93,14 +93,14 @@ pub fn generate_route_attribut(
             let #arg_ident: #arg_type = match rusteze::UriParams::get(&path_params, #arg_str) {
                 Some(val) => match <#arg_type as rusteze::FromParam>::from_param(val) {
                     Ok(parsed) => parsed,
-                    Err(e) => return rusteze::Response::html(
+                    Err(e) => return rusteze::respond_error!(
                         rusteze::StatusCode::BadRequest,
-                        format!("Invalid type for parameter '{}': {}", #arg_str, e),
+                        msg: format!("Invalid type for parameter '{}': {}", #arg_str, e)
                     ),
                 },
-                None => return rusteze::Response::html(
+                None => return rusteze::respond_error!(
                     rusteze::StatusCode::NotImplemented,
-                    format!("Missing parameter '{}' in the URL definition", #arg_str),
+                    msg: format!("Missing parameter '{}' in the URL definition", #arg_str)
                 ),
             };
         });

@@ -1,8 +1,12 @@
+use std::fmt::Display;
 use std::fs::copy;
 use std::slice::Iter;
 use rusteze_http::{Request, Response, Method, StatusCode, Segments, Path, PathParams, RequestParts, RequestBody};
 use linkme::distributed_slice;
-use crate::matcher::RouteMatch;
+use crate::respond_error;
+use crate::route::matcher::RouteMatch;
+
+
 
 pub enum Handler {
     Static(fn(&mut Request) -> Response),
@@ -38,14 +42,10 @@ pub struct Router {
 }
 
 impl Router {
-    pub fn new() -> Self {
-        Self { routes: Vec::new() }
-    }
+    const DEBUG: bool = cfg!(debug_assertions);
 
-    pub fn from_static(plugged_routes: &[RawRoute]) -> Self {
-        let mut router = Self::new();
-        router.register_static_routes(plugged_routes);
-        router
+    pub fn new() -> Self {
+        Self { routes: Vec::new(), }
     }
 
     pub fn register_static_routes(&mut self, plugged_routes: &[RawRoute]) {
@@ -77,9 +77,9 @@ impl Router {
     pub fn catch(&self, req: &mut Request) -> Response {
         match RouteMatch::build(&self, req.parts()) {
             RouteMatch::Match(route) => route.handler.call(req),
-            RouteMatch::Option(allowed) => Response::error(StatusCode::NotImplemented),
-            RouteMatch::MethodNotAllowed => Response::error(StatusCode::MethodNotAllowed),
-            RouteMatch::NotFound => Response::error(StatusCode::NotFound)
+            RouteMatch::Option(allowed) => respond_error!(StatusCode::NotImplemented, req: req),
+            RouteMatch::MethodNotAllowed => respond_error!(StatusCode::MethodNotAllowed, req: req),
+            RouteMatch::NotFound => respond_error!(StatusCode::NotFound, req: req)
         }
     }
 

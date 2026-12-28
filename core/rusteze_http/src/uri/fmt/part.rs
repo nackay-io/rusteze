@@ -1,3 +1,4 @@
+use std::fmt::{Display, Formatter};
 use std::marker::PhantomData;
 
 #[derive(Debug)]
@@ -103,5 +104,11 @@ impl<'a, P: KeyValuePart> Segments<'a, P> {
                 }
             })
             .map(|(_, v)| v)
+    }
+}
+
+impl<P: Part> Display for Segments<'_, P> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.raw)
     }
 }

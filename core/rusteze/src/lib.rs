@@ -1,9 +1,9 @@
-mod router;
 mod server;
-pub mod matcher;
+mod route;
 
-pub use router::{Router, PLUGGED_ROUTES, RawRoute};
+pub use route::router::{RawRoute, Router, PLUGGED_ROUTES};
+pub use route::fallback::{PLUGGED_CATCHERS, Catcher, ErrorContext, Fallback};
 pub use rusteze_codegen;
 pub use linkme;
 pub use server::listener;
-pub use rusteze_http::{Method, Request, Response, StatusCode, ContentType, FromParam, DynBuf, RequestBody, HeaderName, HttpRead, BodyReader, PathParams, UriParams, RequestParts, Segments, Path};
+pub use rusteze_http::{BodyReader, ContentType, DynBuf, FromParam, HeaderName, HttpRead, Method, Path, PathParams, Request, RequestBody, RequestParts, Response, Segments, StatusCode, UriParams};

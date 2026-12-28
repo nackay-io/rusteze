@@ -182,7 +182,7 @@ impl Boundary {
 
     fn check_len(buf: &[u8]) -> Result<(), MultipartError> {
         if buf.is_empty() || buf.len() > MAX_BOUNDARY_LEN {
-            return Err(MultipartError::InvalidBoundary);
+            return Err(MultipartError::InvalidBoundary("boundary too long"));
         }
         Ok(())
     }
@@ -192,7 +192,7 @@ impl Boundary {
         let valid = buf.iter().all(|&b| b.is_ascii_graphic() || b == b' ')
             && !buf.ends_with(b" ");
         if !valid {
-            return Err(MultipartError::InvalidBoundary);
+            return Err(MultipartError::InvalidBoundary("invalid chars in the boundary"));
         }
         Ok(())
     }
@@ -512,15 +512,15 @@ mod multipart_stress_tests {
         // Cas invalides
         assert!(matches!(
             Boundary::from_bytes(b""),
-            Err(HttpError::Multipart(MultipartError::InvalidBoundary))
+            Err(HttpError::Multipart(MultipartError::InvalidBoundary(_)))
         ));
         assert!(matches!(
             Boundary::from_bytes(b"\"\""),
-            Err(HttpError::Multipart(MultipartError::InvalidBoundary))
+            Err(HttpError::Multipart(MultipartError::InvalidBoundary(_)))
         ));
         assert!(matches!(
             Boundary::from_bytes(&[b'a'; 71]),
-            Err(HttpError::Multipart(MultipartError::InvalidBoundary))
+            Err(HttpError::Multipart(MultipartError::InvalidBoundary(_)))
         ));
         // Espace final interdit par RFC 2046
         assert!(matches!(
@@ -530,7 +530,7 @@ mod multipart_stress_tests {
         // Caractère de contrôle / non-ASCII
         assert!(matches!(
             Boundary::from_bytes(b"abc\ndef"),
-            Err(HttpError::Multipart(MultipartError::InvalidBoundary))
+            Err(HttpError::Multipart(MultipartError::InvalidBoundary(_)))
         ));
     }
 

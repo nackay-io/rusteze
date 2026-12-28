@@ -83,7 +83,7 @@ impl From<MultipartError> for HttpError {
 #[derive(Debug)]
 pub enum MultipartError {
     Aborted,
-    InvalidBoundary,
+    InvalidBoundary(&'static str),
     ExceededContentLength,
 }
 
@@ -91,7 +91,7 @@ impl fmt::Display for MultipartError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Aborted => write!(f, "Finally aborted"),
-            Self::InvalidBoundary => write!(f, "Boundary rule unrespected"),
+            Self::InvalidBoundary(m) => write!(f, "{m}"),
             Self::ExceededContentLength => write!(f, "Body is larger than announced")
         }
     }

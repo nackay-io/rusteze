@@ -1,9 +1,11 @@
 mod route;
+mod catch;
 
 use proc_macro::TokenStream;
 use quote::quote;
 use syn::{parse_macro_input, ItemFn};
 use route::generate_route_attribut;
+use crate::catch::generate_catch_attribut;
 
 macro_rules! creer_attribut_route {
     ($($nom:ident, $methode_str:expr);* $(;)?) => {
@@ -22,3 +24,8 @@ creer_attribut_route!(
     put, "PUT";
     delete, "DELETE";
 );
+
+#[proc_macro_attribute]
+pub fn catch(metadata: TokenStream, input: TokenStream) -> TokenStream {
+    generate_catch_attribut(metadata, input)
+}

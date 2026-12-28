@@ -2,7 +2,7 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::time::Duration;
 use rusteze_http::{FrozenBuf, HttpReader, Request, HttpRead, Response};
-use crate::Router;
+use crate::{respond_error, Router};
 use crate::server::client::Client;
 use crate::server::error::ServerError;
 
@@ -41,7 +41,7 @@ impl<S: Read + Write> Connection<S> {
                 Ok(req) => req,
                 Err(ServerError::ConnectionClosed) => break,
                 Err(ServerError::Http(e)) => {
-                    Response::error(e.status_code()).send(self.reader.get_mut(), false)?;
+                    self.send_response(respond_error!(e.status_code(), msg: e), false)?;
                     break;
                 }
                 Err(e) => {
@@ -53,7 +53,7 @@ impl<S: Read + Write> Connection<S> {
 
             let keep_alive = request.should_keep_alive() && request.drain().is_ok();
 
-            response.send(self.reader.get_mut(), keep_alive)?;
+            self.send_response(response, keep_alive)?;
 
             if !keep_alive {
                 break;
@@ -69,5 +69,10 @@ impl<S: Read + Write> Connection<S> {
         }
 
         Ok(Request::parse(&mut self.reader, &mut self.frozen_buf)?)
+    }
+
+    fn send_response(&mut self, response: Response, keep_alive: bool) -> std::io::Result<()> {
+        // response.set_keep_alive(..)
+        response.send(self.reader.get_mut(), keep_alive)
     }
 }
