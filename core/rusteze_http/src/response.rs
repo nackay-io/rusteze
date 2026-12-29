@@ -90,6 +90,13 @@ impl Response {
             .body_memory(html)
     }
 
+    pub fn text(status: StatusCode, text: impl Into<Vec<u8>>) -> Response {
+        Self::default()
+            .status(status)
+            .header("content-type", ContentType::TextPlain.as_str())
+            .body_memory(text)
+    }
+
     pub fn file(status: StatusCode, path: impl AsRef<Path>) -> io::Result<Self> {
         let path = path.as_ref();
         let file = File::open(path)?;
@@ -141,7 +148,7 @@ impl Response {
         self
     }
 
-    pub fn body_memory(mut self, body: impl Into<Vec<u8>>) -> Self {
+    fn body_memory(mut self, body: impl Into<Vec<u8>>) -> Self {
         self.body = ResponseBody::Memory(body.into());
         self
     }
@@ -176,7 +183,7 @@ impl Response {
         if !self.status_code.allows_keep_alive() {
             return false;
         }
-        
+
         self.http_version.should_keep_alive(self.headers.get_all(HeaderName::CONNECTION))
     }
 
@@ -228,14 +235,14 @@ impl IntoResponse for Response {
     }
 }
 
-impl IntoResponse for &str {
+impl<'a> IntoResponse for &'a str {
     fn into_response(self) -> Response {
-        Response::default().body_memory(self)
+        Response::text(StatusCode::Ok, self)
     }
 }
 
 impl IntoResponse for String {
     fn into_response(self) -> Response {
-        Response::default().body_memory(self)
+        Response::text(StatusCode::Ok, self)
     }
 }
